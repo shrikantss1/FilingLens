@@ -32,6 +32,7 @@ What this shows so far:
 
 - The metadata filter helps the most. Its rules were written after reading these 150 questions, so the filtered scores may be optimistic.
 - Markdown tables at 1024 tokens improve recall at depth (Recall@10 and @20) but not ranking (MRR, Recall@1). Part of that gain may come from retrieving more text per result.
+- Hybrid search (dense plus BM25 keyword vectors) did not help: MRR 0.293 against 0.312 for dense alone, with the filter.
 - A cross-encoder reranker over the top 20 to 30 results raises MRR from 0.312 to about 0.38 on `md_1024` with the filter. It improves ranking, not recall: pages missing from the dense top 20 stay missing. It costs a few seconds per question on this Mac.
 
 Not loaded: 276 of the 360 filings, including all of Apple, eBay, FedEx, Intel, McDonalds, Oracle, PG&E and Salesforce. Loading the full corpus is a separate planned step, scored on its own.

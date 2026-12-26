@@ -165,6 +165,60 @@ By question type, MRR from dense only to reranking the top 20 / top 50:
 
 **Caution.** One collection, one scope and one model were tested. The shortlist size was chosen by looking at the same 150 questions, so the best size is slightly optimistic. Whether the gain holds on the other chunkings, without the filter, or with a different reranker has not been tested.
 
+### 2d. Hybrid search (dense plus keyword): no improvement
+
+Keyword (BM25) vectors were added to a copy of `md_1024` (collection `hy_md_1024`, same chunks and the same dense vectors, built by `scripts/add_sparse.py`). BM25 scores are stored as Qdrant sparse vectors with the IDF modifier. The tokenizer lowercases and keeps words and figures like `1,577`, drops a short list of stop words, and does no stemming. Hybrid search takes the top 100 chunks from each of dense and keyword search and combines them by reciprocal rank fusion (equal weight), inside Qdrant. The dense row reproduces the `md_1024` results in 2b exactly.
+
+With the metadata filter:
+
+| Mode | MRR | Recall@1 | Recall@5 | Recall@10 | Recall@20 | Recall@50 | No hit in top 20 | No hit in top 50 |
+|---|---|---|---|---|---|---|---|---|
+| Dense | 0.312 | 0.197 | 0.393 | 0.578 | 0.724 | 0.869 | 36 | 15 |
+| Keyword (BM25) only | 0.196 | 0.120 | 0.227 | 0.320 | 0.507 | 0.671 | 68 | 41 |
+| Hybrid (dense + keyword, RRF) | 0.293 | 0.183 | 0.367 | 0.480 | 0.659 | 0.826 | 44 | 20 |
+
+Without the filter:
+
+| Mode | MRR | Recall@1 | Recall@5 | Recall@10 | Recall@20 | Recall@50 | No hit in top 20 | No hit in top 50 |
+|---|---|---|---|---|---|---|---|---|
+| Dense | 0.236 | 0.143 | 0.313 | 0.440 | 0.524 | 0.714 | 66 | 38 |
+| Keyword (BM25) only | 0.110 | 0.067 | 0.157 | 0.173 | 0.283 | 0.377 | 105 | 89 |
+| Hybrid (dense + keyword, RRF) | 0.206 | 0.133 | 0.263 | 0.363 | 0.480 | 0.648 | 72 | 47 |
+
+Question by question, with the filter:
+
+| Against dense | Reciprocal rank higher | Lower | Unchanged |
+|---|---|---|---|
+| Keyword only | 32 | 79 | 39 |
+| Hybrid | 21 | 68 | 61 |
+
+MRR by question type, with the filter:
+
+| Question type | Dense | Keyword only | Hybrid |
+|---|---|---|---|
+| domain-relevant | 0.182 | 0.091 | 0.157 |
+| metrics-generated | 0.392 | 0.156 | 0.328 |
+| novel-generated | 0.363 | 0.339 | 0.395 |
+
+Could keyword search at least add useful candidates for a reranker? Share of questions where the pool of candidates holds an evidence page (with the filter, `scripts/candidate_pool.py`):
+
+| Candidate pool | Questions | Share |
+|---|---|---|
+| Dense top 50 | 135 of 150 | 0.900 |
+| Keyword top 50 | 109 of 150 | 0.727 |
+| Dense top 50 plus keyword top 50 (median 76 chunks) | 139 of 150 | 0.927 |
+| Dense top 100 | 145 of 150 | 0.967 |
+
+**Findings**
+
+- Hybrid search is slightly worse than dense search alone: MRR 0.293 against 0.312 and Recall@20 0.659 against 0.724 with the filter. It ranks the evidence higher for 21 questions and lower for 68. Keyword search alone is much weaker (MRR 0.196).
+- Novel-generated questions improved (MRR 0.363 to 0.395). With 50 questions this is within noise.
+- As a source of extra candidates, keyword search adds 4 questions to the dense top 50. Going deeper with dense search, to the top 100, adds 10.
+- The keyword search itself works: a query that uses the statement's own words ("Purchases of property, plant and equipment 3M FY2018") returns the investing cash flow chunk first.
+- Likely reasons, not tested: questions say "capital expenditure" while statements use other line item names, and many questions carry formula and instruction wording that matches unrelated chunks.
+
+**Caution.** This is one untuned setup: equal-weight fusion, no stemming and no cleaning of the question text. A different weighting, or keywords taken only from the core of the question, could change the result. That was not tested.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -175,7 +229,7 @@ By question type, MRR from dense only to reranking the top 20 / top 50:
 
 ## Not yet measured
 
-Hybrid and keyword search, the reranker on `baseline`, `md_512` and without the filter, other reranker models, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, other reranker models, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
 
 ## Reproducing
 
@@ -188,4 +242,7 @@ uv run python scripts/load_all.py --collection md_1024 --table-format markdown -
 uv run python scripts/evaluate.py baseline                            # writes artifacts/results/<collection>.json
 uv run python scripts/analyze_misses.py                               # why questions missed
 uv run python scripts/rerank_eval.py md_1024                          # reranker, writes artifacts/rerank/ and a results file
+uv run python scripts/add_sparse.py md_1024 hy_md_1024                 # add keyword vectors to a copy
+uv run python scripts/evaluate_hybrid.py                              # dense, keyword and hybrid compared
+uv run python scripts/candidate_pool.py                               # how often a candidate pool holds the evidence
 ```
