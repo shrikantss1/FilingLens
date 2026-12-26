@@ -1,18 +1,37 @@
-"""Baseline chunking: Docling's HybridChunker, 512 tokens, BGE-M3 tokenizer."""
+"""Chunking with Docling's HybridChunker and the BGE-M3 tokenizer.
+
+Two options change the result:
+  table_format  how table cells are written as text
+                "triplet"   `Accounts payable, 2018 = 408.` (Docling's default, the baseline)
+                "markdown"  one pipe-table row per line, with the header repeated
+                            when a table is split
+  max_tokens    the size limit for a chunk (the baseline uses 512)
+"""
 from docling.chunking import HybridChunker
+from docling_core.transforms.chunker.hierarchical_chunker import ChunkingSerializerProvider
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+from docling_core.transforms.serializer.markdown import MarkdownTableSerializer
 from transformers import AutoTokenizer
 
 from filinglens import config
 
-MAX_TOKENS = 512
+TABLE_FORMATS = ("triplet", "markdown")
 
 
-def make_chunker():
+class _MarkdownTables(ChunkingSerializerProvider):
+    def get_serializer(self, doc):
+        serializer = super().get_serializer(doc)
+        return serializer.model_copy(update={"table_serializer": MarkdownTableSerializer()})
+
+
+def make_chunker(table_format="triplet", max_tokens=512):
+    if table_format not in TABLE_FORMATS:
+        raise ValueError(f"table_format must be one of {TABLE_FORMATS}, got {table_format!r}")
     tokenizer = HuggingFaceTokenizer(
-        tokenizer=AutoTokenizer.from_pretrained(config.EMBED_MODEL), max_tokens=MAX_TOKENS
+        tokenizer=AutoTokenizer.from_pretrained(config.EMBED_MODEL), max_tokens=max_tokens
     )
-    return HybridChunker(tokenizer=tokenizer)
+    provider = _MarkdownTables() if table_format == "markdown" else ChunkingSerializerProvider()
+    return HybridChunker(tokenizer=tokenizer, serializer_provider=provider)
 
 
 def chunk_rows(chunker, doc):

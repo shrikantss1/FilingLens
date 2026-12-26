@@ -1,30 +1,40 @@
 """Chunk, embed and load the parsed evaluation documents into one Qdrant collection.
 
-usage (from the repo root): load_all.py [doc_name ...]
-With no names, loads every document that holds question evidence (84), reading
+usage (from the repo root):
+  load_all.py [--collection NAME] [--table-format triplet|markdown] [--max-tokens N] [doc_name ...]
+Defaults (baseline, triplet, 512) reproduce the baseline collection. Use a new
+collection name for each setting.
+With no document names, loads every document that holds question evidence (84), reading
 the files that parse_docs.py wrote to artifacts/parsed/.
 Resumable: a document whose chunks are all in the collection is skipped.
 Does not recreate the collection. To start over, delete it first.
 """
-import sys
+import argparse
 import time
 
 from docling_core.types.doc import DoclingDocument
 from qdrant_client import QdrantClient, models
 
 from filinglens import config
-from filinglens.chunking import chunk_rows, make_chunker
+from filinglens.chunking import TABLE_FORMATS, chunk_rows, make_chunker
 from filinglens.embed import load_model
 from filinglens.store import ensure_collection, point_id
 
-COLLECTION = "baseline"
+ap = argparse.ArgumentParser()
+ap.add_argument("docs", nargs="*")
+ap.add_argument("--collection", default="baseline")
+ap.add_argument("--table-format", choices=TABLE_FORMATS, default="triplet")
+ap.add_argument("--max-tokens", type=int, default=512)
+args = ap.parse_args()
+COLLECTION = args.collection
 
-names = sys.argv[1:] or config.eval_doc_names()
+names = args.docs or config.eval_doc_names()
 client = QdrantClient(url=config.QDRANT_URL, timeout=120)
 model = load_model()
-chunker = make_chunker()
+chunker = make_chunker(args.table_format, args.max_tokens)
 ensure_collection(client, COLLECTION, model.get_embedding_dimension())
 
+print(f"collection {COLLECTION}: table_format={args.table_format}, max_tokens={args.max_tokens}", flush=True)
 failed, started, total = [], time.time(), 0
 for i, name in enumerate(names, 1):
     try:
