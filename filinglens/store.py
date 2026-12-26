@@ -23,3 +23,19 @@ def ensure_collection(client, name, size):
         size=size, distance=models.Distance.COSINE))
     for field, kind in INDEXED_FIELDS:
         client.create_payload_index(name, field, field_schema=kind)
+
+
+def ensure_hybrid_collection(client, name, dense_size):
+    """Like ensure_collection, with a named dense vector and a named BM25 sparse vector.
+
+    The sparse vector uses the IDF modifier, so Qdrant applies word rarity at search time.
+    """
+    if client.collection_exists(name):
+        return
+    client.create_collection(
+        name,
+        vectors_config={"dense": models.VectorParams(size=dense_size, distance=models.Distance.COSINE)},
+        sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+    )
+    for field, kind in INDEXED_FIELDS:
+        client.create_payload_index(name, field, field_schema=kind)

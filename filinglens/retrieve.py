@@ -43,3 +43,49 @@ def pages_covered(hit):
 def ranked_pages(hits):
     """What the metrics in filinglens.metrics expect: one set of pages per chunk, best first."""
     return [pages_covered(h) for h in hits]
+
+
+# --- Hybrid search: collections made by scripts/add_sparse.py, with "dense" and "bm25" vectors
+
+def search_hybrid(client, collection, vector, question, query_filter=None, mode="hybrid",
+                  limit=20, prefetch=100, with_payload=True):
+    """Search a hybrid collection.
+
+    mode "dense"   closest dense vectors (exact search)
+         "bm25"    best keyword (BM25) matches
+         "hybrid"  both searched for `prefetch` chunks each, then combined by
+                   reciprocal rank fusion (a chunk ranked high in either list ranks high)
+    """
+    from qdrant_client import models
+
+    from filinglens.sparse import query_vector
+
+    if hasattr(vector, "tolist"):
+        vector = vector.tolist()
+    indices, values = query_vector(question)
+    sparse = models.SparseVector(indices=indices, values=values) if indices else None
+    exact = models.SearchParams(exact=True)
+    if mode == "dense" or (sparse is None and mode == "hybrid"):
+        return client.query_points(collection, query=vector, using="dense", query_filter=query_filter,
+                                   limit=limit, with_payload=with_payload, search_params=exact).points
+    if mode == "bm25":
+        if sparse is None:
+            return []
+        return client.query_points(collection, query=sparse, using="bm25", query_filter=query_filter,
+                                   limit=limit, with_payload=with_payload).points
+    return client.query_points(
+        collection,
+        prefetch=[
+            models.Prefetch(query=vector, using="dense", filter=query_filter, limit=prefetch, params=exact),
+            models.Prefetch(query=sparse, using="bm25", filter=query_filter, limit=prefetch),
+        ],
+        query=models.FusionQuery(fusion=models.Fusion.RRF), limit=limit, with_payload=with_payload,
+    ).points
+
+
+def search_hybrid_or_everything(client, collection, vector, question, query_filter, **kwargs):
+    """Like search_or_everything, for a hybrid collection. Returns (hits, fell_back)."""
+    hits = search_hybrid(client, collection, vector, question, query_filter, **kwargs)
+    if not hits and query_filter is not None:
+        return search_hybrid(client, collection, vector, question, None, **kwargs), True
+    return hits, False
