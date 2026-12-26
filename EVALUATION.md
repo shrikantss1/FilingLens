@@ -124,6 +124,47 @@ By question type, with the filter:
 
 **Caution.** `md_1024` has bigger chunks, so each covers more of a page and the top 20 hold about twice as much text as at 512. Part of the recall gain may come from retrieving more text. Comparing at equal retrieved text would be fairer, and has not been done. A `triplet_1024` run (sentence tables at 1024) would separate the effect of size from the effect of format. It has not been run.
 
+### 2c. Reranker
+
+A cross-encoder (`BAAI/bge-reranker-v2-m3`) reads each question together with a candidate chunk and scores how well the chunk answers it. The pipeline is: metadata filter, dense search for the top N chunks, rerank those N by the reranker's score, keep the first 20 for scoring. Run on `md_1024` with the filter, all 150 questions. The scores for the top 50 candidates were computed once and cached; smaller shortlists are simulated by cutting the list. As a check, the dense-only row reproduces the filtered `md_1024` numbers in 2b exactly.
+
+| Setup | MRR | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Recall@20 | Precision@1 | No hit in top 20 |
+|---|---|---|---|---|---|---|---|---|
+| Dense only (as in 2b) | 0.312 | 0.197 | 0.307 | 0.393 | 0.578 | 0.724 | 0.207 | 36 |
+| Rerank the top 10 | 0.388 | 0.273 | 0.393 | 0.497 | 0.578 | 0.578 | 0.293 | 58 |
+| Rerank the top 20 | 0.378 | 0.240 | 0.387 | 0.493 | 0.602 | 0.724 | 0.260 | 36 |
+| Rerank the top 30 | 0.387 | 0.243 | 0.387 | 0.490 | 0.597 | 0.738 | 0.273 | 34 |
+| Rerank the top 50 | 0.380 | 0.240 | 0.380 | 0.482 | 0.616 | 0.707 | 0.267 | 37 |
+
+The top-10 row returns only 10 chunks, so its Recall@20 and no-hit count are not comparable with the others.
+
+Question by question, against dense only:
+
+| Shortlist | Reciprocal rank higher | Lower | Unchanged |
+|---|---|---|---|
+| Top 10 | 48 | 39 | 63 |
+| Top 20 | 59 | 29 | 62 |
+| Top 30 | 62 | 32 | 56 |
+| Top 50 | 63 | 38 | 49 |
+
+By question type, MRR from dense only to reranking the top 20 / top 50:
+
+| Question type | Dense only | Rerank top 20 | Rerank top 50 |
+|---|---|---|---|
+| domain-relevant | 0.182 | 0.235 | 0.223 |
+| metrics-generated | 0.392 | 0.425 | 0.443 |
+| novel-generated | 0.363 | 0.475 | 0.473 |
+
+**Findings**
+
+- Reranking the top 20 to 30 raises MRR from 0.312 to 0.378 to 0.387, Recall@1 from 0.197 to about 0.24, and Recall@5 from 0.393 to about 0.49. That is above the roughly 0.04 noise level, and it is higher than the dense-only "right filing known" figure for `md_1024` (MRR 0.367).
+- The gain is consistent. At a shortlist of 20, 59 questions rank the evidence higher and 29 lower (62 unchanged). A rough two-sided sign test on those counts gives p of about 0.002, and the gain appears in all three question types. At a shortlist of 10 the comparison is not significant (48 against 39, p of about 0.4).
+- Reranking cannot add chunks. Recall@20 and the no-hit count are unchanged at a shortlist of 20 (0.724 and 36). With a shortlist of 50, Recall@20 falls slightly to 0.707, because a right page can be pushed below rank 20. Recall@10 rises a little, from 0.578 to 0.602 to 0.616.
+- The pages that never reach the dense top 20 remain missed. Reranking a larger shortlist recovers only a few of them.
+- Cost: scoring 50 chunks took a median of 5.9 seconds per question on this Mac (max 8.2). A shortlist of 20 should take about 2.4 seconds, estimated by proportion and not measured.
+
+**Caution.** One collection, one scope and one model were tested. The shortlist size was chosen by looking at the same 150 questions, so the best size is slightly optimistic. Whether the gain holds on the other chunkings, without the filter, or with a different reranker has not been tested.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -134,7 +175,7 @@ By question type, with the filter:
 
 ## Not yet measured
 
-Hybrid and keyword search, a reranker, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
+Hybrid and keyword search, the reranker on `baseline`, `md_512` and without the filter, other reranker models, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
 
 ## Reproducing
 
@@ -146,4 +187,5 @@ uv run python scripts/load_all.py --collection md_512  --table-format markdown -
 uv run python scripts/load_all.py --collection md_1024 --table-format markdown --max-tokens 1024
 uv run python scripts/evaluate.py baseline                            # writes artifacts/results/<collection>.json
 uv run python scripts/analyze_misses.py                               # why questions missed
+uv run python scripts/rerank_eval.py md_1024                          # reranker, writes artifacts/rerank/ and a results file
 ```

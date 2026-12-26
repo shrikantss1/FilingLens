@@ -15,7 +15,7 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter and the table format and chunk size tests are done.
+Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the first reranker test are done.
 
 Scores on all 150 questions, exact search, top 20 results. Full tables, question types and caveats are in [EVALUATION.md](EVALUATION.md).
 
@@ -25,13 +25,14 @@ Scores on all 150 questions, exact search, top 20 results. Full tables, question
 | Baseline chunks, with the company, year and filing type filter | 0.320 | 0.524 | 0.663 |
 | Markdown tables, 512 tokens, with filter (`md_512`) | 0.310 | 0.532 | 0.671 |
 | Markdown tables, 1024 tokens, with filter (`md_1024`) | 0.312 | 0.578 | 0.724 |
+| `md_1024` with filter, then reranker over the top 20 | 0.378 | 0.602 | 0.724 |
 | Baseline chunks, searching only the evidence filing (upper bound for filtering) | 0.355 | 0.564 | 0.723 |
 
 What this shows so far:
 
 - The metadata filter helps the most. Its rules were written after reading these 150 questions, so the filtered scores may be optimistic.
 - Markdown tables at 1024 tokens improve recall at depth (Recall@10 and @20) but not ranking (MRR, Recall@1). Part of that gain may come from retrieving more text per result.
-- The right page is often in the top 20 but ranked low, so a reranker is the next candidate to test.
+- A cross-encoder reranker over the top 20 to 30 results raises MRR from 0.312 to about 0.38 on `md_1024` with the filter. It improves ranking, not recall: pages missing from the dense top 20 stay missing. It costs a few seconds per question on this Mac.
 
 Not loaded: 276 of the 360 filings, including all of Apple, eBay, FedEx, Intel, McDonalds, Oracle, PG&E and Salesforce. Loading the full corpus is a separate planned step, scored on its own.
 
