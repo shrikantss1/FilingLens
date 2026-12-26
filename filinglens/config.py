@@ -9,6 +9,8 @@ PARSED_DIR = ROOT / "artifacts" / "parsed"
 RESULT_DIR = ROOT / "artifacts" / "results"
 QDRANT_URL = "http://localhost:6333"
 EMBED_MODEL = "BAAI/bge-m3"
+RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
+RERANK_DIR = ROOT / "artifacts" / "rerank"
 
 
 def read_jsonl(path):
