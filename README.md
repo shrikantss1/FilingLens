@@ -15,19 +15,27 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Phase 1 (baseline) is done. Part of phase 2 (metadata filter) is done.
+Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter and the table format and chunk size tests are done.
 
-Scores on all 150 questions, exact search, top 20 results:
+Scores on all 150 questions, exact search, top 20 results. Full tables, question types and caveats are in [EVALUATION.md](EVALUATION.md).
 
 | Setup | MRR | Recall@10 | Recall@20 |
 |---|---|---|---|
-| Dense search, whole collection (42,324 chunks) | 0.246 | 0.413 | 0.484 |
-| With company, year and filing type filter read from the question | 0.320 | 0.524 | 0.663 |
-| Searching only the evidence filing (upper bound for filtering) | 0.355 | 0.564 | 0.723 |
+| Baseline chunks, dense search, whole collection (42,324 chunks) | 0.246 | 0.413 | 0.484 |
+| Baseline chunks, with the company, year and filing type filter | 0.320 | 0.524 | 0.663 |
+| Markdown tables, 512 tokens, with filter (`md_512`) | 0.310 | 0.532 | 0.671 |
+| Markdown tables, 1024 tokens, with filter (`md_1024`) | 0.312 | 0.578 | 0.724 |
+| Baseline chunks, searching only the evidence filing (upper bound for filtering) | 0.355 | 0.564 | 0.723 |
 
-Most remaining misses find the right filing but not the right page, so table-aware chunking is the next step. The filter rules were written after reading these 150 questions, so the filtered scores may be optimistic.
+What this shows so far:
 
-Code is in `filinglens/` (package), `scripts/` (parse, load, evaluate, analyse) and `tests/`. Run `uv run pytest` for the tests.
+- The metadata filter helps the most. Its rules were written after reading these 150 questions, so the filtered scores may be optimistic.
+- Markdown tables at 1024 tokens improve recall at depth (Recall@10 and @20) but not ranking (MRR, Recall@1). Part of that gain may come from retrieving more text per result.
+- The right page is often in the top 20 but ranked low, so a reranker is the next candidate to test.
+
+Not loaded: 276 of the 360 filings, including all of Apple, eBay, FedEx, Intel, McDonalds, Oracle, PG&E and Salesforce. Loading the full corpus is a separate planned step, scored on its own.
+
+Try it: `uv run python scripts/ask.py "What is the FY2018 capital expenditure for 3M?" --collection md_1024`. Run `uv run pytest` for the tests. Code is in `filinglens/` (package), `scripts/` (parse, load, evaluate, analyse, ask) and `tests/`.
 
 ## Data
 
