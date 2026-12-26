@@ -15,7 +15,19 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Planning. No pipeline code yet.
+Phase 1 (baseline) is done. Part of phase 2 (metadata filter) is done.
+
+Scores on all 150 questions, exact search, top 20 results:
+
+| Setup | MRR | Recall@10 | Recall@20 |
+|---|---|---|---|
+| Dense search, whole collection (42,324 chunks) | 0.246 | 0.413 | 0.484 |
+| With company, year and filing type filter read from the question | 0.320 | 0.524 | 0.663 |
+| Searching only the evidence filing (upper bound for filtering) | 0.355 | 0.564 | 0.723 |
+
+Most remaining misses find the right filing but not the right page, so table-aware chunking is the next step. The filter rules were written after reading these 150 questions, so the filtered scores may be optimistic.
+
+Code is in `filinglens/` (package), `scripts/` (parse, load, evaluate, analyse) and `tests/`. Run `uv run pytest` for the tests.
 
 ## Data
 
