@@ -1,1 +1,137 @@
 # FilingLens
+
+Question answering over company annual and quarterly reports (SEC filings), with citations to the filing, section and page.
+
+Example: "What was 3M's capital expenditure in FY2018?"
+
+## Goals
+
+- Retrieval from large PDF and HTML documents with tables
+- Measure Recall@k, Precision@k and MRR
+- Tune approximate nearest neighbor (ANN) search with HNSW parameters
+- Deploy on a scalable vector database
+- Keep the index updated as new filings arrive
+- Build and benchmark on Qdrant, then repeat on Milvus with the same golden set and compare
+
+## Status
+
+Planning. No pipeline code yet.
+
+## Data
+
+| Path | Contents |
+|---|---|
+| `pdfs/` | 368 filing PDFs, about 53,900 pages |
+| `data/financebench_document_information.jsonl` | Metadata for 360 documents (company, sector, type, period, link) |
+| `data/financebench_open_source.jsonl` | 150 FinanceBench questions with answers and evidence pages, covering 84 documents |
+
+Known points:
+
+- `evidence_page_num` appears to count from 0 (checked on one 3M example).
+- Two Intel 8-K PDFs failed to open with `pypdf`.
+- Eight PDFs are not listed in the document information file.
+
+## Stack (proposed)
+
+| Component | Choice |
+|---|---|
+| Language | Python 3.12, managed with `uv` |
+| PDF parsing | Docling (table-aware) |
+| Embedding model | BGE-M3 (dense and sparse vectors, 1,024 dimensions), compared against at least one other model |
+| Vector database | Qdrant first (Docker locally, then Kubernetes with Helm), then Milvus for comparison |
+| Ingestion queue | Kafka |
+| Retrieval evaluation | Own code: Recall@k, Precision@k, MRR from page labels |
+| Answer evaluation (later) | Number matching with tolerance, plus DeepEval for text answers |
+
+## Plan
+
+Build everything on Qdrant first, benchmark it, then repeat on Milvus and compare.
+
+| Phase | What to build | Done when |
+|---|---|---|
+| 1. Baseline | Parse the 84 evaluation documents, chunk, embed, store in Qdrant | First Recall@k, Precision@k and MRR numbers |
+| 2. Retrieval quality | Table-aware chunking, hybrid search, metadata filters, reranker | Each change is compared against the baseline |
+| 3. SEC EDGAR: more volume and the live feed | Historical backfill and a watcher for new filings | Millions of chunks indexed, and new filings are detected and ingested |
+| 4. Qdrant tuning | HNSW sweep, quantization, collection alias swap | Recall vs. latency, memory and build time plots, and the recall lost to quantization |
+| 5. Qdrant on Kubernetes | Helm deployment, sharding, load test | Throughput limit is known |
+| 6. Frequent updates | Kafka workers, amendments, freshness tracking | New filings become searchable within a target time |
+| 7. Milvus | Same data, same vectors, same tests, same Kubernetes setup | Same numbers as phases 2 to 6 |
+| 8. Comparison | Qdrant and Milvus side by side | Written report |
+
+Answer generation with citations can be added after phase 2. A query planner for multi-company and multi-year questions can be added after phase 8.
+
+## Evaluation
+
+- Retrieval is scored by our own code against page-level labels. It is deterministic, fast and free, which the tuning sweeps and the store comparison need.
+- Measure ANN recall against exact search separately from retrieval recall against the golden set.
+- Once answers are generated, compare numbers with a tolerance (for example, 1,577 against $1,577 million), and use DeepEval for text answers. Keep these checks in CI.
+- Ragas may help draft extra questions, but generated questions need their evidence pages labelled by hand.
+
+### Fair comparison rules for phase 7
+
+- **Same vectors:** embed once, save the dense and sparse vectors to disk, and load the same files into both stores.
+- **Same hybrid fusion:** use the same method in both (for example, reciprocal rank fusion).
+- **Same resources:** the same CPU and memory limits on the same cluster.
+- **Matched recall:** compare latency at equal ANN recall against exact search.
+- **Same filters and compression:** index the same fields and use the same quantization level.
+- With 150 questions and matched ANN recall, retrieval scores should be nearly identical. Expect the differences in latency, throughput, memory, build time and operating effort.
+- Docker on this Mac has about 8 GB of memory. Milvus runs several components, so raise the limit or use its single-node mode.
+
+## Phase details
+
+### Phase 1: Baseline
+
+- Put metadata on every chunk: ticker, form type, fiscal period, section, page.
+- Label relevance at page level, so labels stay valid when chunking changes.
+- Scores on 84 documents will look better than on the full corpus, because there are fewer distractors.
+
+### Phase 2: Retrieval quality
+
+- Split chunks along Item and section boundaries.
+- Keep tables whole, normalize numbers and store units (for example, "in millions").
+- Embed a short LLM summary of each table alongside the table.
+- Compare dense, BM25, hybrid, and hybrid with a reranker.
+- Index metadata (company, filing type, period) and compare filtered and unfiltered search.
+- Tag questions by type: text, single-table lookup, calculation across tables, comparison across years.
+- Grow the evaluation set from 150 to 300 or more questions. Treat small score differences on 150 as noise.
+
+### Phase 3: SEC EDGAR
+
+- **Backfill:** 10-K and 10-Q filings for S&P 500 companies, up to 10 years (roughly 20,000 filings).
+- **HTML parser:** EDGAR filings are mostly HTML. The parser must produce the same chunk format as the PDF one.
+- **Live feed:** poll the latest-filings feed, and use the daily index files to catch anything missed.
+- **Deduplication:** record each accession number, and match filings already held as PDFs.
+- **Re-evaluate:** run the same questions again and record how scores change with more distractors.
+- **Access rules:** at most 10 requests per second, with a contact in the `User-Agent` header. Keep the contact in an untracked `.env` file.
+- **Citations:** HTML filings lack reliable page numbers, so cite filing and section.
+- **Compute:** measure embedding throughput on a 100,000-chunk sample before deciding whether to rent a GPU.
+
+### Phase 4: Qdrant tuning
+
+- Sweep `m`, `ef_construct` and `hnsw_ef`. Report ANN recall against exact search, p95 latency, memory and build time.
+- Test quantization and report the recall it costs.
+- Switch embedding models without downtime using a collection alias swap.
+
+### Phase 5: Qdrant on Kubernetes
+
+- Deploy with the official Helm chart, with fixed resource limits.
+- Shard by ticker or year, and index the filtered fields (ticker, period, form type).
+- Load-test to find where latency stops meeting the target.
+- Raw 1,024-dimension float vectors take about 20 GB at 5 million chunks, before the HNSW index.
+
+### Phase 6: Frequent updates
+
+- Workers parse, chunk and embed queued filings, then upsert using content-hash IDs.
+- Treat an amended filing (10-K/A) as an update to the original. Replace only the parts it restates, since many amendments are partial.
+- Check ANN recall after heavy upserts.
+- Track freshness lag from filing time to searchable time.
+
+### Phase 7: Milvus
+
+- Deploy with its Helm chart under the same resource limits as phase 5.
+- Load the saved vectors, then repeat the phase 2 to 6 tests with the same settings.
+
+### Phase 8: Comparison
+
+- Tables and plots for retrieval scores, ANN recall, latency at matched recall, throughput, memory, build time, update behavior and operating effort.
+- A short recommendation for when to use each store.
