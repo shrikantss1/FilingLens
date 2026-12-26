@@ -17,36 +17,27 @@ import collections
 import json
 import sys
 
-from qdrant_client import QdrantClient, models
-
 from filinglens import config
 from filinglens.embed import load_model
 from filinglens.metrics import mean_scores, score_question
 from filinglens.query_filter import allows, parse_question, to_qdrant_filter
+from filinglens.retrieve import in_docs_filter, make_client, ranked_pages, search, search_or_everything
 
 collection = sys.argv[1] if len(sys.argv) > 1 else "baseline"
 KS = (1, 3, 5, 10, 20)
 
-client = QdrantClient(url=config.QDRANT_URL, timeout=120)
+client = make_client()
 questions = config.questions()
 model = load_model()
 vectors = model.encode([q["question"] for q in questions], batch_size=16,
                        normalize_embeddings=True, show_progress_bar=False)
 
 
-def search(vector, query_filter=None):
-    """Top 20 chunks, each as the set of (doc_name, page) pairs it covers."""
-    hits = client.query_points(
-        collection, query=vector.tolist(), query_filter=query_filter, limit=max(KS),
-        with_payload=["doc_name", "pages"],
-        search_params=models.SearchParams(exact=True),
-    ).points
-    return [{(h.payload["doc_name"], p) for p in h.payload["pages"]} for h in hits]
-
-
-def in_docs(docs):
-    return models.Filter(must=[models.FieldCondition(
-        key="doc_name", match=models.MatchAny(any=sorted(docs)))])
+def top_pages(vector, query_filter=None):
+    """Top 20 chunks as page sets, best first, plus whether the filter matched nothing."""
+    hits, fell_back = search_or_everything(
+        client, collection, vector, query_filter, limit=max(KS), with_payload=["doc_name", "pages"])
+    return ranked_pages(hits), fell_back
 
 
 results = {"collection": collection, "model": config.EMBED_MODEL, "scopes": {}}
@@ -57,18 +48,16 @@ for scope in ("corpus", "document", "filtered"):
     for q, vector in zip(questions, vectors):
         gold = {(e["doc_name"], e["evidence_page_num"]) for e in q["evidence"]}
         if scope == "document":
-            ranked = search(vector, in_docs({d for d, _ in gold}))
+            ranked, _ = top_pages(vector, in_docs_filter({d for d, _ in gold}))
         elif scope == "filtered":
             spec = parse_question(q["question"])
             query_filter = to_qdrant_filter(spec)
             filter_stats["has a filter"] += query_filter is not None
             filter_stats["evidence filing kept"] += all(allows(spec, info[d]) for d, _ in gold)
-            ranked = search(vector, query_filter)
-            if not ranked:  # the filter matched no chunks
-                filter_stats["empty, searched everything"] += 1
-                ranked = search(vector)
+            ranked, fell_back = top_pages(vector, query_filter)
+            filter_stats["empty, searched everything"] += fell_back
         else:
-            ranked = search(vector)
+            ranked, _ = top_pages(vector)
         scores = score_question(ranked, gold, ks=KS)
         per_question.append({"id": q["financebench_id"], "type": q["question_type"], **scores})
         by_type[q["question_type"]].append(scores)

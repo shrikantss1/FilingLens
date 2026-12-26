@@ -20,11 +20,12 @@ Needs Qdrant running (docker compose up -d).
 """
 import argparse
 
-from qdrant_client import QdrantClient, models
+from qdrant_client import models
 
 from filinglens import config
 from filinglens.embed import load_model
 from filinglens.query_filter import parse_question, to_qdrant_filter
+from filinglens.retrieve import make_client, search as run_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("question", nargs="?")
@@ -36,7 +37,7 @@ ap.add_argument("--approx", action="store_true")
 ap.add_argument("--fallback", action="store_true")
 args = ap.parse_args()
 
-client = QdrantClient(url=config.QDRANT_URL, timeout=120)
+client = make_client()
 if not client.collection_exists(args.collection):
     names = [c.name for c in client.get_collections().collections]
     raise SystemExit(f"No collection called {args.collection!r}. Available: {names}")
@@ -74,10 +75,8 @@ def explain_nothing_matched(spec):
 
 
 def search(vector, query_filter):
-    return client.query_points(
-        args.collection, query=vector, query_filter=query_filter, limit=args.top,
-        with_payload=True, search_params=models.SearchParams(exact=not args.approx),
-    ).points
+    return run_search(client, args.collection, vector, query_filter,
+                      limit=args.top, exact=not args.approx)
 
 
 def ask(question):
