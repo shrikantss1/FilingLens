@@ -11,7 +11,7 @@ Example: "What was 3M's capital expenditure in FY2018?"
 - Tune approximate nearest neighbor (ANN) search with HNSW parameters
 - Deploy on a scalable vector database
 - Keep the index updated as new filings arrive
-- Build and benchmark on Qdrant, then repeat on Milvus with the same golden set and compare
+- Build and benchmark on Qdrant (a repeat on Milvus was planned and then skipped by decision)
 
 ## Status
 
@@ -41,6 +41,63 @@ Not loaded: 276 of the 360 filings, including all of Apple, eBay, FedEx, Intel, 
 
 Try it: `uv run python scripts/ask.py "What is the FY2018 capital expenditure for 3M?" --collection md_1024`. Run `uv run pytest` for the tests. Code is in `filinglens/` (package), `scripts/` (parse, load, evaluate, analyse, ask) and `tests/`.
 
+## Architecture
+
+Two paths share one store. The **ingest path** turns filings into chunks and vectors. The **query path** finds the best chunks for a question.
+
+```mermaid
+flowchart LR
+    subgraph SRC[Sources]
+        FB[FinanceBench PDFs<br/>84 filings, 150 questions]
+        ED[SEC EDGAR<br/>all-filers feed and filing HTML]
+    end
+
+    subgraph ING[Ingest path]
+        FW[Feed watcher<br/>feed_watcher.py]
+        KQ[(Kafka<br/>filings.discovered<br/>keyed by CIK)]
+        WK[Ingest workers<br/>ingest_worker.py, any number]
+        REG[(Filing registry<br/>SQLite)]
+        PARSE[Parse<br/>Docling for PDF,<br/>html_parse.py for HTML]
+        CH[Chunk<br/>HybridChunker, Markdown tables,<br/>1,024 tokens]
+        EMB[Embed<br/>BGE-M3 dense, 1,024-d]
+    end
+
+    subgraph STORE[Qdrant: Docker or Kubernetes]
+        MD[(md_1024<br/>dataset filings)]
+        LV[(live<br/>new filings,<br/>is_current flag)]
+    end
+
+    subgraph QRY[Query path]
+        Q[Question]
+        QF[Metadata filter<br/>company, year, form type<br/>from the question text]
+        DS[Dense search<br/>top 30 to 50]
+        RR[Rerank<br/>Qwen3-Reranker-0.6B]
+        OUT[Top chunks with<br/>document and page citations]
+    end
+
+    FB --> PARSE
+    ED --> FW
+    FW -->|new filing| KQ
+    KQ --> WK
+    WK <--> REG
+    WK --> PARSE
+    PARSE --> CH --> EMB
+    EMB --> MD
+    EMB --> LV
+
+    Q --> QF --> DS --> RR --> OUT
+    MD --> DS
+    LV --> DS
+```
+
+What is built and what is not:
+
+- The query path is built and scored on the 150 questions (`scripts/evaluate.py`). It returns ranked chunks with citations. Answer generation is not built.
+- The dataset collection `md_1024` is loaded from the PDFs by the phase 1 and 2 scripts, not through Kafka. Kafka and the workers feed `live`.
+- A worker commits a Kafka message only after the filing is done. A crash makes the message come again, and processing it twice is harmless because chunk IDs come from the content.
+- Searching `md_1024` and `live` in one question (cross-collection search) is not built, so the query path reads one collection at a time.
+- Qdrant runs as one Docker container locally, or as a three-pod cluster on Kubernetes (phase 5). Milvus was skipped.
+
 ## Data
 
 | Path | Contents |
@@ -62,14 +119,14 @@ Known points:
 | Language | Python 3.12, managed with `uv` |
 | PDF parsing | Docling (table-aware) |
 | Embedding model | BGE-M3 (dense and sparse vectors, 1,024 dimensions), compared against at least one other model |
-| Vector database | Qdrant first (Docker locally, then Kubernetes with Helm), then Milvus for comparison |
+| Vector database | Qdrant first (Docker locally, then Kubernetes with Helm), Milvus was planned for comparison and skipped by decision |
 | Ingestion queue | Kafka |
 | Retrieval evaluation | Own code: Recall@k, Precision@k, MRR from page labels |
 | Answer evaluation (later) | Number matching with tolerance, plus DeepEval for text answers |
 
 ## Plan
 
-Build everything on Qdrant first, benchmark it, then repeat on Milvus and compare.
+Everything is built and benchmarked on Qdrant. Phases 7 and 8 (Milvus and the comparison) were planned and then skipped by decision, so the project stops after phase 6.
 
 | Phase | What to build | Done when |
 |---|---|---|
@@ -79,8 +136,8 @@ Build everything on Qdrant first, benchmark it, then repeat on Milvus and compar
 | 4. Qdrant tuning | HNSW sweep, quantization, collection alias swap | Recall vs. latency, memory and build time plots, and the recall lost to quantization |
 | 5. Qdrant on Kubernetes | Helm deployment, sharding, load test | Throughput limit is known |
 | 6. Frequent updates | Kafka workers, amendments, freshness tracking | New filings become searchable within a target time |
-| 7. Milvus | Same data, same vectors, same tests, same Kubernetes setup | Same numbers as phases 2 to 6 |
-| 8. Comparison | Qdrant and Milvus side by side | Written report |
+| 7. Milvus (skipped by decision) | Same data, same vectors, same tests, same Kubernetes setup | Same numbers as phases 2 to 6 |
+| 8. Comparison (skipped by decision) | Qdrant and Milvus side by side | Written report |
 
 Answer generation with citations can be added after phase 2. A query planner for multi-company and multi-year questions can be added after phase 8.
 
@@ -91,7 +148,7 @@ Answer generation with citations can be added after phase 2. A query planner for
 - Once answers are generated, compare numbers with a tolerance (for example, 1,577 against $1,577 million), and use DeepEval for text answers. Keep these checks in CI.
 - Ragas may help draft extra questions, but generated questions need their evidence pages labelled by hand.
 
-### Fair comparison rules for phase 7
+### Fair comparison rules for phase 7 (not used: phases 7 and 8 were skipped)
 
 - **Same vectors:** embed once, save the dense and sparse vectors to disk, and load the same files into both stores.
 - **Same hybrid fusion:** use the same method in both (for example, reciprocal rank fusion).
@@ -167,12 +224,12 @@ Status: the watcher (`scripts/feed_watcher.py`) polls EDGAR's all-filers feed an
 - Check ANN recall after heavy upserts.
 - Track freshness lag from filing time to searchable time.
 
-### Phase 7: Milvus
+### Phase 7: Milvus (skipped by decision)
 
 - Deploy with its Helm chart under the same resource limits as phase 5.
 - Load the saved vectors, then repeat the phase 2 to 6 tests with the same settings.
 
-### Phase 8: Comparison
+### Phase 8: Comparison (skipped by decision)
 
 - Tables and plots for retrieval scores, ANN recall, latency at matched recall, throughput, memory, build time, update behavior and operating effort.
 - A short recommendation for when to use each store.

@@ -537,7 +537,7 @@ The live feed's work is split in two: a watcher that finds new filings and puts 
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, failure and upgrade tests of the Kubernetes cluster (skipped by decision), worker scaling and burst throughput, freshness lag on real arrivals, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, failure and upgrade tests of the Kubernetes cluster (skipped by decision), worker scaling and burst throughput, freshness lag on real arrivals, and the Milvus comparison (phases 7 and 8 were skipped by decision).
 
 ## Reproducing
 
