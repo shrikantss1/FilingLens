@@ -11,6 +11,8 @@ options:
   --approx            use the HNSW index instead of exact search
   --fallback          if the filter matches nothing, search the whole collection
                       instead of stopping with an explanation
+  --include-superseded  in the live collection, also search chunks that a later amendment replaced
+                      (by default only current chunks are searched there)
 
 The filter (filinglens/query_filter.py) is built from the company, year and
 filing type named in the question, e.g. "3M ... FY2018" searches only 3M filings
@@ -24,7 +26,7 @@ from qdrant_client import models
 
 from filinglens import config
 from filinglens.embed import load_model
-from filinglens.query_filter import parse_question, to_qdrant_filter
+from filinglens.query_filter import CURRENT_ONLY, parse_question, to_qdrant_filter
 from filinglens.retrieve import make_client, search as run_search
 
 ap = argparse.ArgumentParser()
@@ -35,6 +37,7 @@ ap.add_argument("--no-filter", action="store_true")
 ap.add_argument("--full", action="store_true")
 ap.add_argument("--approx", action="store_true")
 ap.add_argument("--fallback", action="store_true")
+ap.add_argument("--include-superseded", action="store_true")
 args = ap.parse_args()
 
 client = make_client()
@@ -42,6 +45,8 @@ if not client.collection_exists(args.collection):
     names = [c.name for c in client.get_collections().collections]
     raise SystemExit(f"No collection called {args.collection!r}. Available: {names}")
 model = load_model()
+LIVE = args.collection.startswith("live")  # the live collection has is_current, accession and item fields
+CURRENT_ONLY_FILTER = models.Filter(must=[CURRENT_ONLY]) if LIVE and not args.include_superseded else None
 
 
 def loaded_values(key, only_company=None):
@@ -65,9 +70,9 @@ def explain_nothing_matched(spec):
             print(f"  - {company}: no filings are loaded in '{args.collection}' "
                   f"(the dataset has {n}).")
         else:
-            held = loaded_values("doc_name", only_company=company)
+            held = loaded_values("accession" if LIVE else "doc_name", only_company=company)
             print(f"  - {company}: loaded filings are "
-                  + ", ".join(f"{d} ({info[d]['doc_type']} {info[d]['doc_period']})" for d in held))
+                  + ", ".join(d if LIVE else f"{d} ({info[d]['doc_type']} {info[d]['doc_period']})" for d in held))
     if not spec["companies"]:
         print("  - No company was named, so the year or filing type matched nothing.")
     print(f"Companies loaded in '{args.collection}': {', '.join(sorted(in_collection))}")
@@ -81,19 +86,21 @@ def search(vector, query_filter):
 
 def ask(question):
     vector = model.encode(question, normalize_embeddings=True).tolist()
-    query_filter, note, spec = None, "no filter", None
+    query_filter, note, spec = CURRENT_ONLY_FILTER, "no filter", None
     if not args.no_filter:
         spec = parse_question(question)
-        query_filter = to_qdrant_filter(spec)
+        query_filter = to_qdrant_filter(spec, current_only=CURRENT_ONLY_FILTER is not None)
         shown = {k: sorted(v) for k, v in spec.items() if v}
         note = f"filter {shown}" if shown else "no company, year or filing type found, so no filter"
+    if CURRENT_ONLY_FILTER is not None:
+        note += " (current chunks only)"
     hits = search(vector, query_filter)
-    if not hits and query_filter is not None:
+    if not hits and spec is not None and any(spec.values()):
         print(f"\n{note}\n")
         explain_nothing_matched(spec)
         if not args.fallback:
             return
-        note, hits = "searched the whole collection (--fallback)", search(vector, None)
+        note, hits = "searched the whole collection (--fallback)", search(vector, CURRENT_ONLY_FILTER)
     elif spec and spec["companies"]:
         absent = spec["companies"] - set(loaded_values("company"))
         if absent:
@@ -102,9 +109,10 @@ def ask(question):
     print(f"\n{note}\n")
     for rank, hit in enumerate(hits, 1):
         p = hit.payload
-        where = f"{p['company']} {p['doc_type']} {p['doc_period']}  ({p['doc_name']})"
+        where = f"{p['company']} {p['doc_type']} {p['doc_period']}  ({p.get('doc_name') or p['accession']})"
         print(f"#{rank}  score {hit.score:.3f}  {where}")
-        print(f"    pages {p['pages']}   {', '.join(p['labels'])}   [{' > '.join(p['headings'])[:80]}]")
+        place = f"{p['form']} period {p['period_end']}, {p['item'] or 'no Item'}" if LIVE else f"pages {p['pages']}"
+        print(f"    {place}   {', '.join(p['labels'])}   [{' > '.join(p['headings'])[:80]}]")
         text = p["text"] if args.full else " ".join(p["text"].split())[:300]
         print("    " + text.replace("\n", "\n    "))
         print()
