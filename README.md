@@ -15,7 +15,7 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done. Phase 3 (SEC EDGAR live feed) is built. Phase 4 (Qdrant tuning) is done: the HNSW sweep, compression, alias switch and upsert experiments were run on up to 200,000 vectors (mostly synthetic, see below). Testing at 1,000,000 vectors was skipped by decision.
+Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done. Phase 3 (SEC EDGAR live feed) is built. Phase 4 (Qdrant tuning) is done: the HNSW sweep, compression, alias switch and upsert experiments were run on up to 200,000 vectors (mostly synthetic, see below). Testing at 1,000,000 vectors was skipped by decision. Phase 5 (Qdrant on Kubernetes) is done: the cluster, three sharding layouts and the load test; failure and upgrade tests were skipped by decision.
 
 Scores on all 150 questions, exact search, top 20 results. Full tables, question types and caveats are in [EVALUATION.md](EVALUATION.md).
 
@@ -144,6 +144,14 @@ Results so far (details and caveats in `EVALUATION.md`):
 - **Recall holds after adding 100,000 vectors** to an index of 100,000 (0.988 to 0.990).
 
 ### Phase 5: Qdrant on Kubernetes
+
+Status: a local `kind` cluster (`deploy/k8s/kind-config.yaml`) runs three Qdrant pods from the official Helm chart (`deploy/k8s/values.yaml`). Three layouts of a 200,000-vector test set (mostly synthetic) were loaded, checked against a direct calculation, and load tested from a pod inside the cluster. Details and caveats are in `EVALUATION.md`.
+
+- A pod needs well over the size of its vectors in memory: at 1.5 GiB, one pod holding 0.82 GB of vectors thrashed (59 to 108 searches per second); at 3 GiB it served about 2,400.
+- At this data size one shard on one pod was the fastest layout that searches everything (about 2,400 searches per second, p95 under 5 ms at 8 clients). Automatic sharding over 6 shards peaked at 1,631 per second with filters, because each search goes to every shard.
+- Sharding by company was the most efficient when a search named its company (4,178 per second, p95 32 ms, with unexplained dips at two load levels) and by far the slowest when it could not (5 to 15 per second with no filter).
+- Not done: killing a pod and a rolling upgrade under load (skipped by decision); memory per layout under load; repeating the company-routed run.
+
 
 - Deploy with the official Helm chart, with fixed resource limits.
 - Shard by ticker or year, and index the filtered fields (ticker, period, form type).

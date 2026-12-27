@@ -467,6 +467,49 @@ An index was built on 100,000 vectors, indexing was set back to Qdrant's default
 - A real change in the data (new filings of a different kind) added to an index.
 - Switching to a collection made with a different embedding model.
 
+## Phase 5: Qdrant on Kubernetes
+
+**Setup.** A local `kind` cluster (one control node and three worker nodes, each a Docker container) inside Docker's VM (12 CPUs, 7.75 GiB), with the official Qdrant Helm chart (1.21.0, Qdrant v1.21.0): 3 pods in one Qdrant cluster, one per worker, each with a 5 GiB volume, a request of 1 CPU and 1 GiB, a limit of 2 CPUs, an API key, and at most one pod down at a time during upgrades (`deploy/k8s/values.yaml`). Idle, a pod used 83 to 127 MiB. The data is the 200,000-vector test set from phase 4: the 24,934 real `md_1024` vectors plus synthetic blends, with company, doc_period and doc_type as payload. The synthetic share is 87.5%, so the results show how the cluster behaves, not how fast real filings are searched. Everything runs on one machine, so there is no real network between nodes, one disk, and the load generator shares the same 12 CPUs.
+
+### 5a. Three layouts of the same data
+
+| Layout | Shards | Where they sit | Upload | Indexed with HNSW |
+|---|---|---|---|---|
+| Single | 1 shard, 1 copy | one pod | 53 s | 200,000 of 200,000 |
+| Automatic | 6 shards, 2 copies each (a point goes to a shard by the hash of its id) | 12 copies, 4 on each pod | 55 to 63 s | 199,075 to 200,000 |
+| By company | custom sharding, 32 shard keys (one per company), 2 copies each | 64 copies over the 3 pods | 60 s | 153,698 of 200,000 |
+
+In every layout, the top 20 of all 500 unfiltered queries and all 149 filtered queries, with exact search, had the same similarity scores as a direct numpy calculation over the vector file (`scripts/cluster_check.py`), so replication and routing return the right chunks. On the company layout this also held when the search named the company's shard key. In the company layout, a shard below Qdrant's indexing threshold (about 5,000 vectors) never gets an HNSW index and is scanned instead; most companies are below it.
+
+### 5b. A memory limit that was too small
+
+The first load test used a limit of 1.5 GiB per pod. The single-shard layout puts all 0.82 GB of vectors on one pod, and that pod sat at 1,535 of 1,536 MiB, hit its limit 388,000 times, and read 36 million file pages back from disk because the memory-mapped vectors kept being evicted. Throughput was 1 clients 60 per second (p95 58.5 ms), 2 clients 80 per second (p95 78.6 ms), 4 clients 108 per second (p95 98 ms), 8 clients 90 per second (p95 177.9 ms), 16 clients 102 per second (p95 305.4 ms), 32 clients 98 per second (p95 515.4 ms), 64 clients 99 per second (p95 943.9 ms) for the filtered questions, against 858 per second at 1 client once the pods had 3 GiB. I stopped that run, kept its partial results (`phase5_loadtest_1p5gib_partial.jsonl`), and raised the limit to 3 GiB for all the tests below. A pod needs well over the size of its vectors in memory.
+
+### 5c. Load test (3 GiB per pod, HNSW search effort 64, top 20)
+
+A load generator pod inside the cluster sent searches to the Qdrant service, which spreads connections over the pods, using gRPC, at 1, 2, 4, 8, 16, 32 and 64 concurrent clients (15 seconds each after 5 of warm-up). "Questions" are the 149 FinanceBench questions that have a metadata filter, each with its filter; "no filter" uses all 500 query vectors. Cells show throughput in searches per second / p95 latency in ms. No search failed (0 errors in 994,075), and the load generator never used more than 1.14 of its 3 cores, so it was not the limit.
+
+| Setup | 1 client | 8 clients | 64 clients | Peak throughput | Highest throughput with p95 at or under 100 ms | Cores used at the peak | CPU per search |
+|---|---|---|---|---|---|---|---|
+| One shard on one pod, questions with filters | 858 / 1.7 | 2382 / 4.6 | 2358 / 40.6 | 2382 (at 8) | 2382 (at 8 clients) | 2.4 | 1.0 ms |
+| One shard on one pod, no filter | 1135 / 1 | 2415 / 4.2 | 2396 / 40.1 | 2415 (at 8) | 2415 (at 8 clients) | 2.4 | 1.0 ms |
+| Automatic: 6 shards, 2 copies, questions with filters | 956 / 1.3 | 1574 / 29.7 | 1614 / 64.1 | 1631 (at 32) | 1631 (at 32 clients) | 4.4 | 2.7 ms |
+| Automatic: 6 shards, 2 copies, no filter | 740 / 1.5 | 963 / 32.8 | 1027 / 81.3 | 1027 (at 64) | 1027 (at 64 clients) | 4.3 | 4.1 ms |
+| By company (32 shard keys), questions with filters, searching all shards | 627 / 2 | 228 / 147.5 | 161 / 706.2 | 1078 (at 2) | 1078 (at 2 clients) | 4.0 | 3.7 ms |
+| By company, questions with filters, naming the company's shard key | 925 / 1.4 | 347 / 118.7 | 4178 / 32.3 | 4178 (at 64) | 4178 (at 64 clients) | 3.4 | 0.8 ms |
+| By company, no filter (all 32 shards) | 5 / 241.7 | 7 / 1520 | 15 / 6828.6 | 15 (at 64) | none | 1.6 | 107.3 ms |
+
+CPU per search is the Qdrant pods' total CPU use divided by throughput at the peak.
+
+**Findings**
+
+- **At this data size, one shard on one pod is the fastest layout that searches everything.** It served about 2,400 searches per second with p95 under 5 ms up to 8 clients and 41 ms at 64, limited by the 2 CPUs of the one pod that holds the shard (the pods together used 2.4 cores). The automatic layout, whose every search goes to all 6 shards, peaked at 1,631 (with filters) and 1,027 (no filter) per second, because each search costs about 2.7 to 4 ms of CPU against 1 ms. At light load all three answer in about 1 ms.
+- **Sharding by company, with the company named, was the most efficient: 4,178 searches per second at p95 32 ms**, 1.75 times the single pod and 2.6 times the automatic layout, using 0.8 ms of CPU per search, because a search touches one shard. Two of its seven levels ran far slower for a reason I did not find (176 per second at 2 clients and 347 at 8, with p95 of 58 and 119 ms, between levels that reached 3,430 and 4,023). I did not repeat the run, so treat 4,178 as a peak with unexplained instability.
+- **Searches that cannot name a shard are very costly in the company layout.** Without naming the company, a search goes to all 32 shards (64 copies): throughput was 1,078 per second at 2 clients and then fell to about 200, with p95 above 100 ms from 8 clients and 706 ms at 64. With no filter it managed 5 to 15 searches per second at p50 of 183 ms or more. That layout suits traffic where a question names its company, which is most of the question set (147 of the 149 filtered questions) but not every search, and questions comparing companies would need several shard keys.
+- **Replication and spreading cost throughput at this size, and give memory and failure headroom.** The sharded layouts do not pay off in speed on 200,000 vectors. Their value is that no one pod must hold all the data, and that a pod can fail, which is the next test.
+
+**Not done in phase 5:** killing a pod and a rolling upgrade during load (skipped by decision); memory use per layout under load (only the idle figure and the 1.5 GiB failure were recorded); repeating the routed run to see whether its dips come back; year-based sharding; a cluster over real separate machines.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -477,7 +520,7 @@ An index was built on 100,000 vectors, indexing was set back to Qdrant's default
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, deployment and update tests, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, failure and upgrade tests of the Kubernetes cluster (skipped by decision), and the Milvus comparison.
 
 ## Reproducing
 
@@ -505,4 +548,9 @@ uv run python scripts/quant_experiment.py artifacts/scale/md_1024_100000_vectors
 uv run python scripts/retrieval_quality_experiment.py                 # 4c: retrieval scores with an approximate index
 uv run python scripts/alias_swap_experiment.py                        # 4d: alias switch under load
 uv run python scripts/upsert_experiment.py --quant none               # 4e: recall after heavy upserts
+kind create cluster --config deploy/k8s/kind-config.yaml              # phase 5: the local cluster
+helm install qdrant qdrant/qdrant -f deploy/k8s/values.yaml           # the Qdrant cluster (after helm repo add qdrant https://qdrant.github.io/qdrant-helm)
+kubectl port-forward svc/qdrant 16333:6333 16334:6334                 # leave running; the scripts below use it
+kubectl apply -f deploy/k8s/loadgen.yaml && uv run python scripts/loadtest_queries.py   # load generator pod and its queries
+uv run python scripts/cluster_loadtest.py                             # 5a to 5c: load each layout, check it, load test it
 ```
