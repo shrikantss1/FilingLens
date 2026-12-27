@@ -52,6 +52,13 @@ def test_qdrant_filter_has_one_condition_per_part():
     assert [c.key for c in flt.must] == ["company", "doc_period", "doc_type"]
 
 
+def test_current_only_adds_the_is_current_condition():
+    assert [c.key for c in to_qdrant_filter(parse("3M FY2018"), current_only=True).must] == [
+        "company", "doc_period", "is_current"]
+    assert [c.key for c in to_qdrant_filter(parse("What is the revenue?"), current_only=True).must] == ["is_current"]
+    assert to_qdrant_filter(parse("What is the revenue?")) is None
+
+
 def test_allows():
     spec = parse("3M FY2018")
     assert allows(spec, {"company": "3M", "doc_period": 2018, "doc_type": "10k"})

@@ -41,6 +41,40 @@ def test_failures_are_retried_a_limited_number_of_times():
     assert reg.get("a")["last_error"] is None                   # a later success clears the error
 
 
+def test_a_filing_stopped_half_way_is_picked_up_again():
+    reg = Registry()
+    reg.add_new([filing("a")])
+    reg.mark("a", "parsed", chunk_count=10)
+    assert [f["accession"] for f in reg.pending()] == ["a"]     # not finished: it must not be forgotten
+    reg.mark("a", "skipped", error="no chunks")
+    assert reg.pending() == [] and reg.get("a")["last_error"] == "no chunks"
+
+
+def test_embedding_time_is_recorded():
+    times = iter(["t0", "t1", "t2", "t3", "t4", "t5"])
+    reg = Registry(clock=lambda: next(times))
+    reg.add_new([filing("a")])
+    assert reg.get("a")["embedded_at"] is None
+    reg.mark("a", "embedded", chunk_count=5)
+    assert reg.get("a")["embedded_at"] is not None
+
+
+def test_an_old_registry_gains_the_new_column(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.sqlite")
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE filings (accession TEXT PRIMARY KEY, cik INTEGER NOT NULL, company TEXT NOT NULL, "
+               "ticker TEXT, form TEXT NOT NULL, form_base TEXT NOT NULL, is_amendment INTEGER NOT NULL, "
+               "period_end TEXT, filing_date TEXT NOT NULL, accepted_at TEXT, document TEXT, amends TEXT, "
+               "status TEXT NOT NULL DEFAULT 'discovered', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, "
+               "chunk_count INTEGER, collection TEXT, first_seen TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    db.commit(); db.close()
+    reg = Registry(path)
+    reg.add_new([filing("a")])
+    reg.mark("a", "embedded")
+    assert reg.get("a")["embedded_at"] is not None
+
+
 def test_mark_rejects_unknown_status_and_filing():
     reg = Registry()
     reg.add_new([filing("a")])

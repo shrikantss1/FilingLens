@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS filings (
     chunk_count INTEGER,
     collection  TEXT,
     first_seen  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
+    updated_at  TEXT NOT NULL,
+    embedded_at TEXT
 );
 CREATE INDEX IF NOT EXISTS filings_period ON filings (cik, form_base, period_end);
 CREATE INDEX IF NOT EXISTS filings_status ON filings (status);
@@ -74,6 +75,9 @@ class Registry:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(filings)")}
+        if "embedded_at" not in columns:  # a registry made before this column existed
+            self.db.execute("ALTER TABLE filings ADD COLUMN embedded_at TEXT")
         self.clock = clock
 
     def add_new(self, filings):
@@ -112,22 +116,25 @@ class Registry:
         return self.get(accession) is not None
 
     def pending(self, limit=None):
-        """Filings still to process, oldest first: newly found, or failed with attempts left."""
-        sql = ("SELECT * FROM filings WHERE status IN ('discovered', 'failed') AND attempts < ?"
+        """Filings still to process, oldest first: newly found, stopped half way (parsed), or failed with
+        attempts left. Only embedded and skipped filings are finished."""
+        sql = ("SELECT * FROM filings WHERE status IN ('discovered', 'parsed', 'failed') AND attempts < ?"
                " ORDER BY filing_date, accession" + (f" LIMIT {int(limit)}" if limit else ""))
         return [dict(r) for r in self.db.execute(sql, (MAX_ATTEMPTS,))]
 
     def mark(self, accession, status, error=None, chunk_count=None, collection=None):
+        """Record progress. `error` is kept for failed and skipped filings (why), cleared otherwise.
+        The time a filing is marked embedded is stored, to measure freshness lag."""
         if status not in STATUSES:
             raise ValueError(f"status must be one of {STATUSES}, got {status!r}")
         if not self.seen(accession):
             raise KeyError(accession)
         self.db.execute(
             "UPDATE filings SET status = ?, attempts = attempts + ?, last_error = ?,"
-            " chunk_count = COALESCE(?, chunk_count), collection = COALESCE(?, collection), updated_at = ?"
-            " WHERE accession = ?",
-            (status, int(status == "failed"), error if status == "failed" else None,
-             chunk_count, collection, self.clock(), accession))
+            " chunk_count = COALESCE(?, chunk_count), collection = COALESCE(?, collection), updated_at = ?,"
+            " embedded_at = COALESCE(?, embedded_at) WHERE accession = ?",
+            (status, int(status == "failed"), error if status in ("failed", "skipped") else None,
+             chunk_count, collection, self.clock(), self.clock() if status == "embedded" else None, accession))
         self.db.commit()
 
     def counts(self):

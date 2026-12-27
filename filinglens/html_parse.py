@@ -119,6 +119,23 @@ def merge_adjacent_headings(soup):
             following.decompose()
 
 
+def fiscal_focus(raw):
+    """(fiscal year, fiscal period) a filing states about itself, from its XBRL cover tags.
+
+    For example (2027, "Q3") for Walmart's quarter ending 2026-10-31. Either is None if absent.
+    The calendar year of the period end is not the fiscal year for most companies with a year end
+    other than December, and the dataset labels filings by fiscal year.
+    """
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+
+    def tag(name):
+        match = re.search(rf'name="dei:{name}"[^>]*>(.*?)</ix:nonNumeric>', text, re.S)
+        return clean_text(re.sub(r"<[^>]+>", " ", match.group(1))) if match else None
+
+    year, period = tag("DocumentFiscalYearFocus"), tag("DocumentFiscalPeriodFocus")
+    return (int(year) if year and year.isdigit() else None), (period or None)
+
+
 def item_of(headings):
     """'Item 7' from a chunk's heading path, or None."""
     for heading in headings or []:

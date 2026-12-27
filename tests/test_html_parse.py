@@ -1,4 +1,4 @@
-from filinglens.html_parse import chunk_filing, heading_level, item_of, looks_like_heading, parse_filing_html, promote_headings
+from filinglens.html_parse import chunk_filing, fiscal_focus, heading_level, item_of, looks_like_heading, parse_filing_html, promote_headings
 
 
 def page(body):
@@ -99,3 +99,10 @@ def test_chunks_carry_their_item_and_no_pages():
     rows = list(chunk_filing(parse_filing_html(html), make_chunker("markdown", 1024)))
     assert rows and rows[0]["item"] == "Item 8" and rows[0]["pages"] == []
     assert rows[0]["headings"][-1] == "Note 1. Basis"
+
+
+def test_fiscal_focus_is_read_from_the_cover_tags():
+    raw = (b'<html><ix:nonNumeric name="dei:DocumentFiscalYearFocus" contextRef="c">2027</ix:nonNumeric>'
+           b'<ix:nonNumeric name="dei:DocumentFiscalPeriodFocus" contextRef="c"><span>Q3</span></ix:nonNumeric></html>')
+    assert fiscal_focus(raw) == (2027, "Q3")
+    assert fiscal_focus(b"<html>no tags</html>") == (None, None)

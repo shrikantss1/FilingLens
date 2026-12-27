@@ -79,11 +79,20 @@ def allows(spec, filing):
             and (spec["doc_types"] is None or filing["doc_type"] in spec["doc_types"]))
 
 
-def to_qdrant_filter(spec):
-    """The Qdrant filter for a parsed question, or None if it names nothing."""
+CURRENT_ONLY = models.FieldCondition(key="is_current", match=models.MatchValue(value=True))
+
+
+def to_qdrant_filter(spec, current_only=False):
+    """The Qdrant filter for a parsed question, or None if it names nothing.
+
+    current_only adds "is_current is true", which hides chunks of filings that a later amendment
+    superseded. Only the live collection has that field.
+    """
     conditions = [
         models.FieldCondition(key=key, match=models.MatchAny(any=sorted(values)))
         for key, values in [("company", spec["companies"]), ("doc_period", spec["years"]),
                             ("doc_type", spec["doc_types"])] if values
     ]
+    if current_only:
+        conditions.append(CURRENT_ONLY)
     return models.Filter(must=conditions) if conditions else None

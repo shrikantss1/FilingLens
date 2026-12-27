@@ -39,3 +39,19 @@ def ensure_hybrid_collection(client, name, dense_size):
     )
     for field, kind in INDEXED_FIELDS:
         client.create_payload_index(name, field, field_schema=kind)
+
+
+LIVE_INDEXED_FIELDS = INDEXED_FIELDS + [
+    ("accession", "keyword"), ("form_base", "keyword"), ("period_end", "keyword"),
+    ("item", "keyword"), ("filing_date", "keyword"), ("is_current", "bool"), ("fiscal_period", "keyword"),
+]
+
+
+def ensure_live_collection(client, name, dense_size):
+    """The collection for live EDGAR filings: the same dense vector as the others, and indexes on the
+    fields used to find a filing's chunks and to hide superseded ones. Safe to call again: it adds
+    any index that is missing (for example one added in a later version)."""
+    if not client.collection_exists(name):
+        client.create_collection(name, vectors_config=models.VectorParams(size=dense_size, distance=models.Distance.COSINE))
+    for field, kind in LIVE_INDEXED_FIELDS:
+        client.create_payload_index(name, field, field_schema=kind)
