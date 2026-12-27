@@ -8,6 +8,21 @@ def make_client():
     return QdrantClient(url=config.QDRANT_URL, timeout=120)
 
 
+def make_cluster_client():
+    """A client for the Qdrant cluster on Kubernetes (phase 5), reached through kubectl port-forward.
+
+    The address comes from QDRANT_CLUSTER_URL (default http://localhost:16333) and the API key from
+    QDRANT_API_KEY, in the environment or in the untracked .env file.
+    """
+    import os
+
+    from filinglens.edgar import read_env_file
+
+    env = {**read_env_file(), **os.environ}
+    return QdrantClient(url=env.get("QDRANT_CLUSTER_URL", "http://localhost:16333"),
+                        api_key=env.get("QDRANT_API_KEY"), timeout=300)
+
+
 def in_docs_filter(docs):
     """A filter that keeps only chunks from these filings (by doc_name)."""
     return models.Filter(must=[models.FieldCondition(

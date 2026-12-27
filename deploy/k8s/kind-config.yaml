@@ -1,0 +1,10 @@
+# A local Kubernetes cluster for phase 5: one control-plane node and three worker nodes, each a Docker container.
+# Create it with:  kind create cluster --config deploy/k8s/kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: filinglens
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+  - role: worker

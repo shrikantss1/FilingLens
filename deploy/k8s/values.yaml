@@ -1,0 +1,32 @@
+# Values for the official Qdrant Helm chart (https://github.com/qdrant/qdrant-helm), chart 1.21.0 = Qdrant v1.21.0.
+# Install:  helm repo add qdrant https://qdrant.github.io/qdrant-helm
+#           helm install qdrant qdrant/qdrant -f deploy/k8s/values.yaml
+# Only what differs from the chart's defaults is set here.
+
+replicaCount: 3            # three Qdrant pods forming one cluster (config.cluster.enabled is already true by default)
+
+resources:                 # fixed limits, so one pod cannot take the whole machine
+  requests:
+    cpu: "1"
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 3Gi            # 1.5Gi was too small: one pod holding 200,000 vectors (0.8 GB) thrashed its page cache
+
+persistence:
+  size: 5Gi                # each pod keeps its own data on a volume
+
+apiKey: true               # the chart generates a key and keeps it in a Secret; nothing secret is in this file
+
+podDisruptionBudget:       # a node drain or upgrade may take down one pod at a time
+  enabled: true
+  maxUnavailable: 1
+
+topologySpreadConstraints: # one pod per worker node
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: qdrant
+        app.kubernetes.io/instance: qdrant

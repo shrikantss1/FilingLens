@@ -1,0 +1,28 @@
+# A pod that sends test searches to Qdrant from inside the cluster (phase 5 load test).
+# It sleeps; scripts/cluster_loadtest.py copies the test script into it and runs the tests with kubectl exec.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loadgen
+spec:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""      # away from the Qdrant pods, which are on the workers
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  containers:
+    - name: loadgen
+      image: python:3.12-slim
+      command: ["sleep", "infinity"]
+      env:
+        - name: QDRANT_HOST
+          value: qdrant
+        - name: QDRANT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: qdrant-apikey
+              key: api-key
+      resources:
+        requests: {cpu: "1", memory: 512Mi}
+        limits: {cpu: "3", memory: 1Gi}
