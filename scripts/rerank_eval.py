@@ -7,7 +7,8 @@ Default collection is md_1024.
 For each question: take the top <depth> chunks from dense search (with the
 company/year/type filter unless --no-filter), score each chunk against the
 question with the reranker, and save those scores to artifacts/rerank/. Scores
-are cached per question, so a rerun only does the missing questions.
+are cached per question. A rerun scores only what is missing, so asking for a
+larger --depth later scores just the extra chunks.
 
 Then, for several shortlist sizes N, the top N dense chunks are re-sorted by
 reranker score and the first 20 are scored with the usual metrics, next to the
@@ -48,9 +49,18 @@ questions = config.questions()[: args.limit]
 cache = {"model": config.RERANK_MODEL, "depth": args.depth, "questions": {}}
 if cache_path.exists():
     cache = json.loads(cache_path.read_text())
-    if cache["model"] != config.RERANK_MODEL or cache["depth"] != args.depth:
-        raise SystemExit(f"{cache_path} was made with another model or depth. Delete it to start over.")
-todo = [q for q in questions if q["financebench_id"] not in cache["questions"]]
+    if cache["model"] != config.RERANK_MODEL:
+        raise SystemExit(f"{cache_path} was made with another reranker. Delete it to start over.")
+    cache["depth"] = max(cache["depth"], args.depth)
+
+
+def has_all(qid):
+    """True if this question's shortlist is already scored to the requested depth."""
+    entry = cache["questions"].get(qid)
+    return bool(entry) and (len(entry["candidates"]) >= args.depth or entry.get("exhausted", False))
+
+
+todo = [q for q in questions if not has_all(q["financebench_id"])]
 
 # --- 1. get reranker scores for the shortlist of every question not cached yet
 if todo:
@@ -64,16 +74,35 @@ if todo:
     for i, (q, vector) in enumerate(zip(todo, vectors), 1):
         query_filter = None if args.no_filter else to_qdrant_filter(parse_question(q["question"]))
         hits, _ = search_or_everything(client, args.collection, vector, query_filter, limit=args.depth)
+        entry = cache["questions"].get(q["financebench_id"], {"seconds": 0.0, "candidates": []})
+
+        def key(doc, pages, dense):
+            return (doc, tuple(pages), round(dense, 4))
+
+        # Reuse stored reranker scores by matching chunks, not positions: chunks with
+        # equal dense scores can swap places when a different number of results is asked for.
+        stored = {key(c["doc"], c["pages"], c["dense"]): c for c in entry["candidates"]}
+        fresh = [h for h in hits if key(h.payload["doc_name"], h.payload["pages"], h.score) not in stored]
+        missing = len(stored) - (len(hits) - len(fresh))
+        if missing > 2:  # a tie at the cut-off can drop one or two; more means the data changed
+            raise SystemExit(f"cached shortlist for {q['financebench_id']} no longer matches the collection")
         t = time.time()
-        scores = score_pairs(reranker, q["question"], [h.payload["text"] for h in hits])
-        cache["questions"][q["financebench_id"]] = {
-            "seconds": time.time() - t,
-            "candidates": [
-                {"doc": h.payload["doc_name"], "pages": h.payload["pages"], "dense": h.score,
-                 "rerank": s, "labels": h.payload["labels"],
-                 "snippet": " ".join(h.payload["text"].split())[:110]}
-                for h, s in zip(hits, scores)],
-        }
+        scores = score_pairs(reranker, q["question"], [h.payload["text"] for h in fresh]) if fresh else []
+        entry["seconds"] += time.time() - t
+        scored = {key(h.payload["doc_name"], h.payload["pages"], h.score): (h, sc) for h, sc in zip(fresh, scores)}
+        candidates = []
+        for h in hits:
+            k = key(h.payload["doc_name"], h.payload["pages"], h.score)
+            if k in stored:
+                candidates.append({**stored[k], "dense": h.score})
+            else:
+                hit, sc = scored[k]
+                candidates.append({"doc": hit.payload["doc_name"], "pages": hit.payload["pages"],
+                                   "dense": hit.score, "rerank": sc, "labels": hit.payload["labels"],
+                                   "snippet": " ".join(hit.payload["text"].split())[:110]})
+        entry["candidates"] = candidates
+        entry["exhausted"] = len(hits) < args.depth  # the filter leaves fewer chunks than asked for
+        cache["questions"][q["financebench_id"]] = entry
         if i % 5 == 0 or i == len(todo):
             cache_path.write_text(json.dumps(cache))
             done, rate = i, i / (time.time() - started)
@@ -128,7 +157,7 @@ for name in list(rows)[1:]:
     print(f"  {name:<16}{up:>4} higher {down:>4} lower {len(questions) - up - down:>4} unchanged")
 
 if len(questions) >= 100:
-    print("\nby question type (MRR, dense -> rerank top 20 / top 50):")
+    print(f"\nby question type (MRR, dense -> rerank top 20 / top {SIZES[-1]}):")
     for t in ("domain-relevant", "metrics-generated", "novel-generated"):
         idx = [i for i, q in enumerate(questions) if q["question_type"] == t]
         mrr = lambda name: statistics.mean(rows[name][i]["rr"] for i in idx)
