@@ -15,7 +15,7 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done. Phase 3 (SEC EDGAR live feed) is built. Phase 4 (Qdrant tuning) is done: the HNSW sweep, compression, alias switch and upsert experiments were run on up to 200,000 vectors (mostly synthetic, see below). Testing at 1,000,000 vectors was skipped by decision. Phase 5 (Qdrant on Kubernetes) is done: the cluster, three sharding layouts and the load test; failure and upgrade tests were skipped by decision.
+Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done. Phase 3 (SEC EDGAR live feed) is built. Phase 4 (Qdrant tuning) is done: the HNSW sweep, compression, alias switch and upsert experiments were run on up to 200,000 vectors (mostly synthetic, see below). Testing at 1,000,000 vectors was skipped by decision. Phase 5 (Qdrant on Kubernetes) is done: the cluster, three sharding layouts and the load test; failure and upgrade tests were skipped by decision. Phase 6 (frequent updates) is in progress: a Kafka queue, workers and an EDGAR feed watcher are built and passed a crash test; the burst and stability runs were not completed.
 
 Scores on all 150 questions, exact search, top 20 results. Full tables, question types and caveats are in [EVALUATION.md](EVALUATION.md).
 
@@ -159,6 +159,8 @@ Status: a local `kind` cluster (`deploy/k8s/kind-config.yaml`) runs three Qdrant
 - Raw 1,024-dimension float vectors take about 20 GB at 5 million chunks, before the HNSW index.
 
 ### Phase 6: Frequent updates
+
+Status: the watcher (`scripts/feed_watcher.py`) polls EDGAR's all-filers feed and puts new filings of the watched companies on a Kafka queue (`docker compose up -d kafka`); workers (`scripts/ingest_worker.py`, any number) ingest them. A crash test (2 workers, one killed mid-filing, 8 filings) lost and duplicated nothing. `scripts/burst_test.py` and `scripts/overnight_phase6.py` measure throughput and stability, but the long run was stopped soon after it began for lack of memory on this laptop, so there are no scaling or freshness results yet. Cross-collection search and the embedding-model switch are not built. Details in `EVALUATION.md`.
 
 - Workers parse, chunk and embed queued filings, then upsert using content-hash IDs.
 - Treat an amended filing (10-K/A) as an update to the original. Replace only the parts it restates, since many amendments are partial.

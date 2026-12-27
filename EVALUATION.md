@@ -510,6 +510,23 @@ CPU per search is the Qdrant pods' total CPU use divided by throughput at the pe
 
 **Not done in phase 5:** killing a pod and a rolling upgrade during load (skipped by decision); memory use per layout under load (only the idle figure and the 1.5 GiB failure were recorded); repeating the routed run to see whether its dips come back; year-based sharding; a cluster over real separate machines.
 
+## Phase 6: Frequent updates (in progress)
+
+The live feed's work is split in two: a watcher that finds new filings and puts them on a Kafka queue, and workers that take them off, ingest them (download, parse, embed, store, hide a replaced original's chunks) and update the registry. Kafka runs as one broker in Docker (`apache/kafka` 3.9, about 0.5 GB). Messages are keyed by the company's CIK, so one company's filings, such as an original and its amendment, go to one worker and are handled one at a time. A worker commits a message only after the filing is done, so a crash makes it come again, and processing a filing twice is harmless (the chunk IDs come from the content). Workers run on the Mac, not in Docker, because a container cannot use the Mac's GPU. The watcher polls EDGAR's all-filers "latest filings" feed, so the number of requests does not grow with the number of watched companies.
+
+**Measured**
+
+- **A first trial:** 5 filings through one worker: 588 chunks in 90 seconds (6.5 chunks per second), none failed.
+- **A crash test:** 2 workers, 8 filings (1,523 chunks), and one worker killed outright (SIGKILL) about 50 seconds in, while working on a filing. All 8 filings ended up embedded exactly once: none failed, none missing and none duplicated in Qdrant. The whole run took 211 seconds. The killed worker's filing was given to the other worker by Kafka.
+- **A bug found by checking:** one filing had 135 chunks in Qdrant but 145 in the registry, because chunks with identical text (a repeated page header) get the same ID and collapse into one. The ingest step now keeps one of each and records the count it stored.
+
+**Built, tested with unit tests, and not run at scale**
+
+- A burst test (`scripts/burst_test.py`) that replays filings through Kafka with 1, 2 or 3 workers and reports filings per hour, queue wait and processing time, and failures, and an overnight script (`scripts/overnight_phase6.py`) that chains a scaling test on 40 filings, a replay of 151, and a 3-hour stability run. **It was started and then stopped by the user soon after it began because the laptop was short of memory** (23 of 24 GB in use, 10.7 of 12.3 GB of swap, CPU 89% idle). No scaling, replay or stability results exist. Each extra worker adds about 1.7 GB of memory (the embedding model), so the 3-worker step was the concern.
+- A status script (`scripts/feed_status.py`) that reports freshness lag (EDGAR accepting a filing to it being searchable), queue wait, work time, failures and queue depth. Freshness lag has not been measured: late December brings almost no filings from the watched companies, and the replay is the only way to measure the pipeline's own delay.
+
+**Not done in phase 6:** the scaling, replay and stability runs; cross-collection search (a question like "compare 2023 and 2026" needs both the dataset collection and `live`, so it would search both and merge, with one sub-search per year); the embedding-model switch with the alias swap; amendments with several workers at scale beyond the unit tests.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -520,7 +537,7 @@ CPU per search is the Qdrant pods' total CPU use divided by throughput at the pe
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, failure and upgrade tests of the Kubernetes cluster (skipped by decision), and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, failure and upgrade tests of the Kubernetes cluster (skipped by decision), worker scaling and burst throughput, freshness lag on real arrivals, and the Milvus comparison.
 
 ## Reproducing
 
