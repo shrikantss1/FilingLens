@@ -391,6 +391,82 @@ The one amendment, AMD's 10-K/A filed 2026-02-04, was linked to its original, fi
 
 **Caution.** Five companies were tried, all large filers with inline XBRL. Smaller filers and filings from before about 2009 (plain text) were not tried. The heading rules are text patterns and may need adjusting for other filing agents.
 
+## Phase 4: Qdrant tuning
+
+**What the data is.** Real collections are small (25,000 to 42,000 chunks), so the speed, build-time and memory tests use bigger collections made of the 24,934 real `md_1024` vectors plus synthetic ones, each a random blend of two real vectors with a little noise (`scripts/scale_vectors.py`): 100,000 vectors are 75% synthetic and 200,000 are 87.5% synthetic. These show timing and trends only. Retrieval scores use the real collection. Qdrant ran in Docker with 12 CPUs and 7.75 GiB of memory. ANN recall is the share of the exact search's top 10 or 20 that the index returns. The queries are the 150 question vectors plus 350 noisy copies of real chunk vectors, sent one at a time, and latency is measured at the client.
+
+### 4a. HNSW settings (100,000 vectors)
+
+Nine indexes, all combinations of `m` (8, 16, 32) and `ef_construct` (64, 128, 256). ANN recall@10 with no filter, at five search efforts (`hnsw_ef`):
+
+| `m` | `ef_construct` | Index build | Effort 16 | 32 | 64 | 128 | 512 |
+|---|---|---|---|---|---|---|---|
+| 8 | 64 | 8 s | 0.916 | 0.947 | 0.973 | 0.984 | 0.994 |
+| 8 | 128 | 10 s | 0.928 | 0.959 | 0.977 | 0.987 | 0.993 |
+| 8 | 256 | 14 s | 0.936 | 0.963 | 0.980 | 0.989 | 0.993 |
+| 16 | 64 | 6 s | 0.954 | 0.972 | 0.985 | 0.991 | 0.994 |
+| 16 | 128 | 10 s | 0.952 | 0.975 | 0.989 | 0.992 | 0.994 |
+| 16 | 256 | 12 s | 0.958 | 0.978 | 0.989 | 0.992 | 0.995 |
+| 32 | 64 | 6 s | 0.956 | 0.978 | 0.986 | 0.991 | 0.995 |
+| 32 | 128 | 8 s | 0.964 | 0.981 | 0.988 | 0.991 | 0.994 |
+| 32 | 256 | 12 s | 0.966 | 0.985 | 0.993 | 0.994 | 0.995 |
+
+- At 100,000 vectors the settings barely matter. They change recall only at low search effort (0.916 to 0.966 at effort 16). From effort 128 up, all nine are within 0.984 to 0.994. Qdrant's defaults (`m` 16, `ef_construct` 128) give 0.989 at effort 64.
+- p95 latency was 2.5 to 3.9 ms at effort 64 and 4.7 to 6.1 ms at effort 512, with no clear pattern across settings.
+- Index build time was 6 to 14 seconds, with `ef_construct` 256 the slowest. Differences of one or two seconds are within the 2-second polling of the measurement. For reference, uploading 100,000 vectors took about 27 seconds. On the real 24,934 vectors the index took 2.0 seconds (upload 7 s), and recall at effort 64 was 0.994.
+- Searches with the company, year and filing-type filter had ANN recall of 0.997 to 1.000 for every setting, so the filter keeps most of our queries off the approximation. I assume Qdrant scans the small filtered set directly; I did not check that.
+- Memory was not compared. Docker's figure for the container (1.27 to 1.76 GB) showed no pattern, because Qdrant memory-maps its files.
+
+### 4b. Vector compression (100,000 vectors, `m` 16, `ef_construct` 128, effort 64)
+
+ANN recall@10 with no filter, with the compressed scores alone, with the best candidates re-scored against the original vectors, and with 4 times as many candidates re-scored:
+
+| Compression | Bytes per vector searched | No re-scoring | Re-scored | Re-scored, 4 times the candidates | Index build |
+|---|---|---|---|---|---|
+| None | 4,096 | 0.987 | | | 8 s |
+| Scalar (8 bit) | 1,024 | 0.960 | 0.985 | 0.988 | 6 s |
+| Binary (1 bit) | 128 | 0.742 | 0.947 | 0.975 | 4 s |
+| Product, 16 times smaller | 256 | 0.859 | 0.986 | 0.988 | 76 s |
+| Product, 32 times smaller | 128 | 0.744 | 0.960 | 0.972 | 42 s |
+
+- Re-scoring is what keeps recall. Scalar compression with re-scoring is almost free (0.985 to 0.988 against 0.987), at a quarter of the memory for searching. Binary with 4 times oversampling keeps 0.975 at one thirty-second. Product quantization at 32 times (0.972) is no better than binary at the same size, and its index took 42 seconds to build against 4.
+- Filtered searches need re-scoring even more: without it, filtered ANN recall@10 fell to 0.959 (scalar), 0.601 (binary), 0.822 (product, 16 times) and 0.684 (product, 32 times). With re-scoring it was 0.995 to 1.000.
+- Latency did not change (1.7 to 3 ms): at this size everything is in memory. Any speed gain from compression would show only when the data does not fit in memory, which was not measured.
+- Memory for searching, from arithmetic, per million vectors: 4.1 GB uncompressed, 1.0 GB scalar, 0.26 GB product at 16 times, 0.13 GB binary or product at 32 times, excluding the graph. To realise the saving the original vectors must be kept on disk, and re-scoring then reads them from disk. That cost was not measured. Actual memory was not measured either, and the disk sizes are not comparable (leftover logs and unmerged files).
+
+### 4c. Retrieval scores with an approximate index (real data)
+
+The 150 questions on the real `md_1024` collection (24,934 chunks), copied into collections with each setting, against exact search. With the metadata filter:
+
+| Setting | MRR | Recall@10 | Recall@20 | No hit | Against exact, question by question |
+|---|---|---|---|---|---|
+| Exact search | 0.312 | 0.578 | 0.724 | 36 | |
+| HNSW, efforts 16, 64 and 256 | 0.312 | 0.578 | 0.724 | 36 | all 150 identical |
+| Scalar, re-scored | 0.312 | 0.578 | 0.724 | 36 | all 150 identical |
+| Product, 16 times, re-scored 4 times | 0.312 | 0.578 | 0.724 | 36 | all 150 identical |
+| Binary, re-scored 4 times | 0.313 | 0.578 | 0.724 | 36 | 1 higher, 149 identical |
+| Binary, no re-scoring | 0.300 | 0.481 | 0.656 | 46 | 29 higher, 55 lower |
+
+Without the filter, exact search gave MRR 0.236, Recall@10 0.440 and Recall@20 0.524. HNSW at effort 64 gave 0.237, 0.440 and 0.538, and binary without re-scoring gave 0.229, 0.399 and 0.516.
+
+- An approximate index does not improve on exact search, and costs nothing measurable at effort 64 or higher. Compression costs nothing when the best candidates are re-scored. Binary compression without re-scoring should not be used.
+- Without the filter, low-effort HNSW looked slightly better than exact (at effort 16, 25 questions ranked the evidence higher and 6 lower; Recall@20 0.538 against 0.524). My explanation, which I have not tested, is that an approximate search sometimes drops a chunk from the top 20 at random; most top-20 chunks are not evidence, so the dropped chunk is usually a wrong one, and a lower-ranked chunk moves into the window. It is an effect of the 20-result window, not better search. At effort 256 it disappeared.
+
+### 4d. Switching a collection behind an alias
+
+An alias pointed at `md_1024`; 20 searches per second ran for 60 seconds, and in one request (delete the alias and create it again) it was switched to `md_512`, then back to `md_1024`. Of 1,201 searches, 0 failed, 0 came back empty and 0 matched neither collection. Before the first switch every attributable answer came from `md_1024` (254), between the switches from `md_512` (254), and after the second from `md_1024` (253). The switch requests took 9 and 6 ms, and latency near them (max 15.1 and 16.2 ms) was no higher than elsewhere (p95 15.0 ms). 95 of the 150 questions return a different top result in the two collections, so only those could be attributed. A switch to a collection made with a different embedding model also has to switch the model that embeds the questions; that was not tested.
+
+### 4e. Recall after heavy upserts
+
+An index was built on 100,000 vectors, indexing was set back to Qdrant's default threshold, and 100,000 more vectors were added in batches of 1,000, 34 seconds without compression and 31 with scalar compression (about 3,000 vectors a second). One second after the last batch the collection was green with all 200,000 vectors indexed, and ANN recall@10 against exact search over all the data was 0.990 without compression and 0.988 with scalar compression and re-scoring, the same as at 100,000 (0.987 and 0.985). p95 latency was 3.3 and 2.5 ms. The optimizer kept up with this rate, so the interim state I wanted to measure, where new vectors sit in an unindexed segment, was never visible. The added vectors are blends of the same real vectors, so there was no change in the data's distribution, and compression with a real change was not tested. A faster burst, for example parallel uploads, was not tried. The live feed adds about 10 vectors a second at most.
+
+### Not done in phase 4
+
+- **1,000,000 vectors: skipped by decision.** A full grid there would have taken about 85 minutes (an estimate, not measured), and its data would be synthetic. From the 25,000 and 100,000 results (index time 2 s and 8 s), I would expect about 1 to 3 minutes per index, but build time, memory and recall at that size are not measured. The settings may matter more there than at 100,000.
+- Memory use, speed with the original vectors on disk, and the cost of re-scoring from disk.
+- A real change in the data (new filings of a different kind) added to an index.
+- Switching to a collection made with a different embedding model.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -401,7 +477,7 @@ The one amendment, AMD's 10-K/A filed 2026-02-04, was linked to its original, fi
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, Qdrant at 1,000,000 vectors, deployment and update tests, and the Milvus comparison.
 
 ## Reproducing
 
@@ -423,4 +499,10 @@ uv run python scripts/compare_rerankers.py md_1024                    # the rera
 uv run python scripts/add_sparse.py md_1024 hy_md_1024                 # add keyword vectors to a copy
 uv run python scripts/evaluate_hybrid.py                              # dense, keyword and hybrid compared
 uv run python scripts/candidate_pool.py                               # how often a candidate pool holds the evidence
+uv run python scripts/scale_vectors.py md_1024 100000                 # phase 4: real plus synthetic vectors (also 200000 for 4e)
+uv run python scripts/hnsw_grid.py artifacts/scale/md_1024_100000_vectors.npy        # 4a: the m and ef_construct grid
+uv run python scripts/quant_experiment.py artifacts/scale/md_1024_100000_vectors.npy # 4b: compression
+uv run python scripts/retrieval_quality_experiment.py                 # 4c: retrieval scores with an approximate index
+uv run python scripts/alias_swap_experiment.py                        # 4d: alias switch under load
+uv run python scripts/upsert_experiment.py --quant none               # 4e: recall after heavy upserts
 ```

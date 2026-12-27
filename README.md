@@ -15,7 +15,7 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done.
+Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done. Phase 3 (SEC EDGAR live feed) is built. Phase 4 (Qdrant tuning) is done: the HNSW sweep, compression, alias switch and upsert experiments were run on up to 200,000 vectors (mostly synthetic, see below). Testing at 1,000,000 vectors was skipped by decision.
 
 Scores on all 150 questions, exact search, top 20 results. Full tables, question types and caveats are in [EVALUATION.md](EVALUATION.md).
 
@@ -134,6 +134,14 @@ A large historical backfill was dropped: it takes too long on one Mac (days for 
 - Sweep `m`, `ef_construct` and `hnsw_ef`. Report ANN recall against exact search, p95 latency, memory and build time.
 - Test quantization and report the recall it costs.
 - Switch embedding models without downtime using a collection alias swap.
+
+Results so far (details and caveats in `EVALUATION.md`):
+
+- **HNSW settings barely matter at 100,000 vectors.** ANN recall@10 is 0.98 to 0.99 from search effort 128 up for all nine `m` and `ef_construct` combinations; index builds take 6 to 14 seconds. Searches with the metadata filter are essentially exact (0.997 to 1.000).
+- **Compression:** scalar with re-scoring keeps recall (0.985 to 0.988 against 0.987) at a quarter of the memory for searching; binary with re-scoring on 4 times the candidates keeps 0.975 at one thirty-second. Never use binary without re-scoring. Product quantization is slow to build and no better than binary.
+- **An approximate index does not change retrieval scores** on the 150 real questions (HNSW effort 64 or more, scalar, product, or binary with re-scoring): the same MRR and Recall@k, question by question.
+- **The alias switch works under load:** 1,201 searches across two switches, none failed.
+- **Recall holds after adding 100,000 vectors** to an index of 100,000 (0.988 to 0.990).
 
 ### Phase 5: Qdrant on Kubernetes
 
