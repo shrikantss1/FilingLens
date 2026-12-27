@@ -239,7 +239,7 @@ Could keyword search at least add useful candidates for a reranker? Share of que
 - *default*: "Given a web search query, retrieve relevant passages that answer the query"
 - *filing*: "Given a question about a company's SEC filing, find the passage that contains the figures or facts needed to answer it, such as the relevant financial statement lines"
 
-Same pipeline as 2c: metadata filter, dense search for the top N chunks, rerank, keep the first 20. `md_1024`, with the filter, all 150 questions. The top 30 candidates were scored once and cached; smaller shortlists are simulated by cutting the list. A 20-question trial (`scripts/try_instruct_reranker.py`) came first; it also confirmed that the model gives the expected scores on its model card's example.
+Same pipeline as 2c: metadata filter, dense search for the top N chunks, rerank, keep the first 20. `md_1024`, with the filter, all 150 questions. The top 30 candidates were scored once and cached (for the filing instruction the cache was later extended to the top 50); smaller shortlists are simulated by cutting the list. A 20-question trial (`scripts/try_instruct_reranker.py`) came first; it also confirmed that the model gives the expected scores on its model card's example.
 
 | Setup | MRR | Recall@1 | Recall@5 | Recall@10 | Recall@20 | Precision@1 | No hit in top 20 |
 |---|---|---|---|---|---|---|---|
@@ -252,6 +252,7 @@ Same pipeline as 2c: metadata filter, dense search for the top N chunks, rerank,
 | Qwen, filing instruction, top 10 | 0.452 | 0.322 | 0.521 | 0.578 | 0.578 | 0.367 | 58 |
 | Qwen, filing instruction, top 20 | 0.463 | 0.296 | 0.584 | 0.694 | 0.724 | 0.333 | 36 |
 | Qwen, filing instruction, top 30 | 0.492 | 0.299 | 0.631 | 0.738 | 0.784 | 0.347 | 28 |
+| Qwen, filing instruction, top 50 | 0.496 | 0.282 | 0.666 | 0.777 | 0.837 | 0.327 | 21 |
 
 The top-10 rows return only 10 chunks, so their Recall@20 and no-hit counts are not comparable.
 
@@ -281,6 +282,9 @@ MRR by question type:
 - Reranking a shortlist of 30 brings pages from ranks 21 to 30 into the top 20: Recall@20 is 0.784 (filing instruction), above dense search's 0.724, and the no-hit count falls from 36 to 28.
 - Cost, measured: a median of 6.2 seconds per question for 30 chunks (max 8.5) with the filing instruction, and 6.1 seconds (max 8.4) with the default. That is about 1.7 times slower per chunk than the bge reranker (5.9 seconds for 50 chunks).
 - Against the best possible, the Qwen reranker reaches about 80% at a shortlist of 30 (Recall@5 of 0.631 against 0.791), where the bge reranker reached less than half (0.490 against 0.791). Recall@5 is still below the 0.8 target. A shortlist of 30 caps it at 0.791, and 50 caps it at 0.869.
+
+- A shortlist of 50 helps recall further, unlike the bge reranker, which got worse with more candidates. From 30 to 50 chunks, Recall@5 rises from 0.631 to 0.666, Recall@10 from 0.738 to 0.777, Recall@20 from 0.784 to 0.837, and the no-hit count falls from 28 to 21. MRR stays flat (0.492 to 0.496) and Recall@1 drops slightly (0.299 to 0.282). Against dense order, 87 questions rank the evidence higher and 21 lower. The results for shortlists up to 30 were unchanged by the extension.
+- Cost of a shortlist of 50, measured: a median of 11.3 seconds per question (max 17.7), against 6.2 seconds for 30. The gains shrink with each step (Recall@5 +0.047 from 20 to 30, +0.035 from 30 to 50). At a shortlist of 50 the reranker reaches about 77% of the best possible Recall@5 (0.666 against 0.869), and Recall@5 is still below the 0.8 target. A shortlist of 100 was not tested; extrapolating the trend suggests about 0.70, which is a guess.
 
 **Caution.** One collection, one scope and only the 0.6B model were tested. The instructions were not tuned, but the shortlist sizes were looked at on the same 150 questions, and several comparisons were run, so the p-values are a rough guide. The instruction comparison in particular is borderline. Whether the gain holds on the other chunkings, without the filter, and for a shortlist of 50, has not been tested.
 
@@ -335,7 +339,7 @@ At a shortlist of 30, 29 of these 40 questions rank the evidence higher than den
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 50, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 100, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
 
 ## Reproducing
 
@@ -351,6 +355,7 @@ uv run python scripts/rerank_eval.py md_1024 --depth 100              # reranker
 uv run python scripts/recall_ceiling.py md_1024                       # best possible against achieved Recall@5
 uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction filing --depth 30    # Qwen reranker
 uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction default --depth 30
+uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction filing --depth 50     # extends the cache to 50 chunks
 uv run python scripts/rerank_eval.py md_1024 --reranker qwen4b --instruction filing --depth 30 --sample 40 --seed 0   # 4B check
 uv run python scripts/compare_rerankers.py md_1024                    # the rerankers compared question by question
 uv run python scripts/add_sparse.py md_1024 hy_md_1024                 # add keyword vectors to a copy
