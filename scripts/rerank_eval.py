@@ -2,7 +2,10 @@
 
 usage (from the repo root):
   rerank_eval.py [collection] [--depth 50] [--limit N] [--show K] [--no-filter]
-Default collection is md_1024.
+                 [--reranker bge|qwen] [--instruction filing|default]
+Default collection is md_1024, default reranker bge (bge-reranker-v2-m3). --reranker qwen uses
+the instruction-aware Qwen3-Reranker with the chosen instruction (see filinglens/rerank.py);
+each combination has its own cache file and results file.
 
 For each question: take the top <depth> chunks from dense search (with the
 company/year/type filter unless --no-filter), score each chunk against the
@@ -29,7 +32,8 @@ from filinglens import config
 from filinglens.embed import load_model
 from filinglens.metrics import mean_scores, score_question
 from filinglens.query_filter import parse_question, to_qdrant_filter
-from filinglens.rerank import load_reranker, reorder, score_pairs
+from filinglens.rerank import (DEFAULT_INSTRUCTION, FILING_INSTRUCTION, InstructReranker, load_reranker,
+                               reorder, score_pairs)
 from filinglens.retrieve import make_client
 
 ap = argparse.ArgumentParser()
@@ -38,18 +42,25 @@ ap.add_argument("--depth", type=int, default=50)
 ap.add_argument("--limit", type=int)
 ap.add_argument("--show", type=int, default=0)
 ap.add_argument("--no-filter", action="store_true")
+ap.add_argument("--reranker", choices=("bge", "qwen"), default="bge")
+ap.add_argument("--instruction", choices=("filing", "default"), default="filing")
 args = ap.parse_args()
 
 KS = (1, 3, 5, 10, 20)
 SIZES = [n for n in (10, 20, 30, 50, 100) if n <= args.depth]
 scope = "corpus" if args.no_filter else "filtered"
-cache_path = config.RERANK_DIR / f"{args.collection}_{scope}.json"
+if args.reranker == "bge":
+    model_id, suffix = config.RERANK_MODEL, ""
+else:
+    model_id = f"{config.INSTRUCT_RERANK_MODEL} ({args.instruction} instruction)"
+    suffix = f"_qwen-{args.instruction}"
+cache_path = config.RERANK_DIR / f"{args.collection}_{scope}{suffix}.json"
 questions = config.questions()[: args.limit]
 
-cache = {"model": config.RERANK_MODEL, "depth": args.depth, "questions": {}}
+cache = {"model": model_id, "depth": args.depth, "questions": {}}
 if cache_path.exists():
     cache = json.loads(cache_path.read_text())
-    if cache["model"] != config.RERANK_MODEL:
+    if cache["model"] != model_id:
         raise SystemExit(f"{cache_path} was made with another reranker. Delete it to start over.")
     cache["depth"] = max(cache["depth"], args.depth)
 
@@ -64,7 +75,14 @@ todo = [q for q in questions if not has_all(q["financebench_id"])]
 
 # --- 1. get reranker scores for the shortlist of every question not cached yet
 if todo:
-    client, embedder, reranker = make_client(), load_model(), load_reranker()
+    client, embedder = make_client(), load_model()
+    if args.reranker == "bge":
+        reranker = load_reranker()
+        rerank_texts = lambda question, texts: score_pairs(reranker, question, texts)
+    else:
+        reranker = InstructReranker()
+        instruction = FILING_INSTRUCTION if args.instruction == "filing" else DEFAULT_INSTRUCTION
+        rerank_texts = lambda question, texts: reranker.score(question, texts, instruction)
     vectors = embedder.encode([q["question"] for q in todo], batch_size=16,
                               normalize_embeddings=True, show_progress_bar=False)
     from filinglens.retrieve import search_or_everything  # after the models, to keep the output tidy
@@ -87,7 +105,7 @@ if todo:
         if missing > 2:  # a tie at the cut-off can drop one or two; more means the data changed
             raise SystemExit(f"cached shortlist for {q['financebench_id']} no longer matches the collection")
         t = time.time()
-        scores = score_pairs(reranker, q["question"], [h.payload["text"] for h in fresh]) if fresh else []
+        scores = rerank_texts(q["question"], [h.payload["text"] for h in fresh]) if fresh else []
         entry["seconds"] += time.time() - t
         scored = {key(h.payload["doc_name"], h.payload["pages"], h.score): (h, sc) for h, sc in zip(fresh, scores)}
         candidates = []
@@ -139,7 +157,7 @@ for q in questions:
         rows[f"rerank top {n}"].append(score(q, top20_reranked(cands, n)))
 
 print(f"\n{len(questions)} questions, collection {args.collection}, scope {scope}, "
-      f"reranker {config.RERANK_MODEL}\n")
+      f"reranker {model_id}\n")
 print(f"{'':<16}{'MRR':>7}{'R@1':>7}{'R@3':>7}{'R@5':>7}{'R@10':>7}{'R@20':>7}{'P@1':>7}{'no hit':>8}")
 summary = {}
 for name, scores in rows.items():
@@ -179,7 +197,7 @@ for q in questions[: args.show]:
             print(f"   {hit}{c['doc']} p{c['pages']} {c['labels']} rerank {c['rerank']:.2f} | {c['snippet'][:80]}")
 
 if not args.limit:
-    out = config.RESULT_DIR / f"{args.collection}_rerank_{scope}.json"
-    out.write_text(json.dumps({"collection": args.collection, "scope": scope, "model": config.RERANK_MODEL,
+    out = config.RESULT_DIR / f"{args.collection}_rerank_{scope}{suffix}.json"
+    out.write_text(json.dumps({"collection": args.collection, "scope": scope, "model": model_id,
                                "depth": args.depth, "summary": summary, "paired": paired}, indent=2))
     print(f"\nsaved {out.relative_to(config.ROOT)}")
