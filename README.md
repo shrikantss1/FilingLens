@@ -46,7 +46,7 @@ Try it: `uv run python scripts/ask.py "What is the FY2018 capital expenditure fo
 Two paths share one store. The **ingest path** turns filings into chunks and vectors. The **query path** finds the best chunks for a question.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph SRC[Sources]
         FB[FinanceBench PDFs<br/>84 filings, 150 questions]
         ED[SEC EDGAR<br/>all-filers feed and filing HTML]
