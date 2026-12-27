@@ -229,3 +229,4 @@ temp.json
 temp.md
 qdrant_storage/
 artifacts/
+state/

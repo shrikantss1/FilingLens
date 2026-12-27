@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 PDF_DIR = ROOT / "pdfs"
 PARSED_DIR = ROOT / "artifacts" / "parsed"
+STATE_DIR = ROOT / "state"  # state the live feed must keep (git-ignored), such as the filing registry
 RESULT_DIR = ROOT / "artifacts" / "results"
 QDRANT_URL = "http://localhost:6333"
 EMBED_MODEL = "BAAI/bge-m3"

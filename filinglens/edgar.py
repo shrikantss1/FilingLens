@@ -70,13 +70,15 @@ def filing_url(cik, accession, document):
 
 
 def recent_filings(submissions):
-    """Rows (accession, form, filing_date, report_date, document) from a submissions JSON."""
+    """Rows (accession, form, filing_date, report_date, accepted_at, document) from a submissions JSON."""
     recent = submissions["filings"]["recent"]
+    accepted = recent.get("acceptanceDateTime") or [""] * len(recent["accessionNumber"])
     return [
-        {"accession": accession, "form": form, "filing_date": filed, "report_date": reported, "document": doc}
-        for accession, form, filed, reported, doc in zip(
+        {"accession": accession, "form": form, "filing_date": filed, "report_date": reported,
+         "accepted_at": when, "document": doc}
+        for accession, form, filed, reported, doc, when in zip(
             recent["accessionNumber"], recent["form"], recent["filingDate"],
-            recent["reportDate"], recent["primaryDocument"])
+            recent["reportDate"], recent["primaryDocument"], accepted)
     ]
 
 

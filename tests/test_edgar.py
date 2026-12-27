@@ -35,10 +35,11 @@ def test_urls():
 def test_recent_filings_reads_the_column_layout():
     data = {"filings": {"recent": {
         "accessionNumber": ["a", "b"], "form": ["10-K", "8-K"], "filingDate": ["2019-02-07", "2019-03-01"],
-        "reportDate": ["2018-12-31", ""], "primaryDocument": ["x.htm", "y.htm"]}}}
+        "reportDate": ["2018-12-31", ""], "primaryDocument": ["x.htm", "y.htm"],
+        "acceptanceDateTime": ["2019-02-07T06:15:34.000Z", "2019-03-01T12:00:00.000Z"]}}}
     rows = edgar.recent_filings(data)
     assert rows[0] == {"accession": "a", "form": "10-K", "filing_date": "2019-02-07",
-                       "report_date": "2018-12-31", "document": "x.htm"}
+                       "report_date": "2018-12-31", "accepted_at": "2019-02-07T06:15:34.000Z", "document": "x.htm"}
     assert [r["form"] for r in rows] == ["10-K", "8-K"]
 
 
