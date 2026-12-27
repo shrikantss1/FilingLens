@@ -58,6 +58,17 @@ def test_chunks_get_the_filings_fields_and_the_registry_is_updated(env):
     assert row["status"] == "embedded" and row["chunk_count"] == 3 and row["embedded_at"]
 
 
+def test_chunks_with_identical_text_are_stored_once_and_counted_once(env):
+    same = [{"pages": [], "headings": ["h"], "labels": ["text"], "tokens": 5, "text": "Running page header", "item": "Item 1"}] * 3
+    client, registry = env
+    registry.add_new([filing("a")])
+    result = ingest_filing(registry.get("a"), client=client, collection=COLLECTION, registry=registry,
+                           download=lambda f: b"html", embed=lambda texts: [[1.0, 0.0, 0.0, 0.0]] * len(texts),
+                           build_rows=lambda raw: same + rows("Item 7"))
+    assert result["chunks"] == 2 and registry.get("a")["chunk_count"] == 2
+    assert client.count(COLLECTION, exact=True).count == 2
+
+
 def test_ingesting_a_filing_twice_does_not_duplicate_its_chunks(env):
     run(env, filing("a"), rows("Item 1", "Item 7"))
     run(env, filing("a"), rows("Item 1", "Item 7"))

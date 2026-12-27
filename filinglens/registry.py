@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS filings (
     collection  TEXT,
     first_seen  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
-    embedded_at TEXT
+    embedded_at TEXT,
+    queued_at   TEXT,
+    started_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS filings_period ON filings (cik, form_base, period_end);
 CREATE INDEX IF NOT EXISTS filings_status ON filings (status);
@@ -75,9 +77,13 @@ class Registry:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if path != ":memory:":  # several worker processes write short updates to the same file
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA busy_timeout=30000")
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(filings)")}
-        if "embedded_at" not in columns:  # a registry made before this column existed
-            self.db.execute("ALTER TABLE filings ADD COLUMN embedded_at TEXT")
+        for column in ("embedded_at", "queued_at", "started_at"):  # a registry made before these columns existed
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE filings ADD COLUMN {column} TEXT")
         self.clock = clock
 
     def add_new(self, filings):
@@ -135,6 +141,26 @@ class Registry:
             " embedded_at = COALESCE(?, embedded_at) WHERE accession = ?",
             (status, int(status == "failed"), error if status in ("failed", "skipped") else None,
              chunk_count, collection, self.clock(), self.clock() if status == "embedded" else None, accession))
+        self.db.commit()
+
+    def mark_queued(self, accession):
+        """Record when the filing was put on the queue."""
+        self.db.execute("UPDATE filings SET queued_at = ?, updated_at = ? WHERE accession = ?",
+                        (self.clock(), self.clock(), accession))
+        self.db.commit()
+
+    def mark_started(self, accession):
+        """Record when a worker began on the filing (the last start wins if it is redelivered)."""
+        self.db.execute("UPDATE filings SET started_at = ?, updated_at = ? WHERE accession = ?",
+                        (self.clock(), self.clock(), accession))
+        self.db.commit()
+
+    def reset(self, accessions=None):
+        """Put filings back to 'discovered' with no attempts or times (for repeating a test run)."""
+        where, args = ("", ()) if accessions is None else (
+            f" WHERE accession IN ({','.join('?' * len(accessions))})", tuple(accessions))
+        self.db.execute("UPDATE filings SET status = 'discovered', attempts = 0, last_error = NULL, chunk_count = NULL,"
+                        " collection = NULL, embedded_at = NULL, queued_at = NULL, started_at = NULL" + where, args)
         self.db.commit()
 
     def counts(self):

@@ -60,3 +60,22 @@ def test_limit_and_only_narrow_the_work():
     assert [f["accession"] for f, _ in done["processed"]] == ["c"]
     done = run_cycle(reg, edgar_client, WATCH, "2026-01-01", lambda f: {"status": "skipped"}, limit=1)
     assert [f["accession"] for f, _ in done["processed"]] == ["a", "c"][:1]
+
+
+def test_feed_entries_of_watched_companies_become_registry_rows():
+    from filinglens.live import detect_from_feed
+
+    reg = Registry()
+    edgar_client = FakeEdgar(submissions(("a", "10-K", "2026-02-03", "2025-12-27", "a.htm", "t"),
+                                         ("c", "10-Q", "2026-05-05", "2026-03-28", "c.htm", "t")))
+    watch = {2488: {"cik": "2488", "company": "AMD", "ticker": "AMD"}}
+    entries = [{"accession": "a", "cik": 2488, "form": "10-K"}, {"accession": "zzz", "cik": 99, "form": "10-Q"},
+               {"accession": "late", "cik": 2488, "form": "10-Q"}]  # "late" is not in the submissions yet
+    added = detect_from_feed(reg, edgar_client, watch, entries)
+    assert [r["accession"] for r in added] == ["a"]                   # not company 99, and not the one not yet listed
+    assert len(edgar_client.asked) == 1                              # one submissions request for the one company
+    assert reg.seen("a") and not reg.seen("late")
+    assert detect_from_feed(reg, edgar_client, watch, entries) == []         # "late" is tried again, and still is not listed
+    assert len(edgar_client.asked) == 2
+    assert detect_from_feed(reg, edgar_client, watch, [entries[0]]) == []   # already known: no request at all
+    assert len(edgar_client.asked) == 2

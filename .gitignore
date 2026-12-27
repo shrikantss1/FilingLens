@@ -230,3 +230,4 @@ temp.md
 qdrant_storage/
 artifacts/
 state/
+kafka_data/

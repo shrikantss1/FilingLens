@@ -75,6 +75,28 @@ def test_an_old_registry_gains_the_new_column(tmp_path):
     assert reg.get("a")["embedded_at"] is not None
 
 
+def test_queue_and_start_times_are_recorded_and_can_be_reset():
+    reg = Registry()
+    reg.add_new([filing("a"), filing("b", form="10-Q", period="2026-03-31")])
+    reg.mark_queued("a")
+    reg.mark_started("a")
+    reg.mark("a", "embedded", chunk_count=4, collection="live")
+    row = reg.get("a")
+    assert row["queued_at"] and row["started_at"] and row["embedded_at"]
+    reg.reset(["a"])
+    row = reg.get("a")
+    assert row["status"] == "discovered" and row["queued_at"] is None and row["chunk_count"] is None
+    assert reg.get("b")["status"] == "discovered"
+
+
+def test_a_registry_file_can_be_opened_by_two_connections(tmp_path):
+    path = str(tmp_path / "shared.sqlite")
+    first, second = Registry(path), Registry(path)
+    first.add_new([filing("a")])
+    second.mark("a", "embedded")
+    assert first.get("a")["status"] == "embedded"
+
+
 def test_mark_rejects_unknown_status_and_filing():
     reg = Registry()
     reg.add_new([filing("a")])

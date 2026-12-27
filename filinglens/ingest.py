@@ -107,8 +107,11 @@ def ingest_filing(filing, *, client, collection, registry, download, embed, buil
         registry.mark(accession, "parsed", chunk_count=len(rows))
         vectors = embed([row["text"] for row in rows])
         base = filing_payload(filing, fiscal)
-        points = [models.PointStruct(id=point_id(accession, row), vector=[float(x) for x in vector], payload={**base, **row})
-                  for row, vector in zip(rows, vectors)]
+        points = {}
+        for row, vector in zip(rows, vectors):  # chunks with identical text share an id: keep one
+            pid = point_id(accession, row)
+            points.setdefault(pid, models.PointStruct(id=pid, vector=[float(x) for x in vector], payload={**base, **row}))
+        points = list(points.values())
         for start in range(0, len(points), BATCH):
             client.upsert(collection, points[start:start + BATCH], wait=True)
         flags = apply_current_flags(client, collection, registry, filing, {row["item"] for row in rows if row.get("item")})

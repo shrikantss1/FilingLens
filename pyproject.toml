@@ -3,6 +3,7 @@ name = "filinglens"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "confluent-kafka>=2.16.2",
     "docling>=2.159.2",
     "qdrant-client>=1.21.0",
     "sentence-transformers>=6.3.0",
