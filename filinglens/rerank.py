@@ -46,13 +46,13 @@ def format_pair(instruction, question, text):
 
 
 class InstructReranker:
-    def __init__(self, model_name=None, max_length=2048):
+    def __init__(self, model_name=None, max_length=2048, dtype=torch.float32):
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         name = model_name or config.INSTRUCT_RERANK_MODEL
         self.device = "mps" if torch.backends.mps.is_available() else "cpu"
         self.tokenizer = AutoTokenizer.from_pretrained(name, padding_side="left")
-        self.model = AutoModelForCausalLM.from_pretrained(name).to(self.device).eval()
+        self.model = AutoModelForCausalLM.from_pretrained(name, dtype=dtype).to(self.device).eval()
         self.yes = self.tokenizer.convert_tokens_to_ids("yes")
         self.no = self.tokenizer.convert_tokens_to_ids("no")
         self.head = self.tokenizer.encode(_SYSTEM, add_special_tokens=False)

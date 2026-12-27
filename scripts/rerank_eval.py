@@ -2,9 +2,10 @@
 
 usage (from the repo root):
   rerank_eval.py [collection] [--depth 50] [--limit N] [--show K] [--no-filter]
-                 [--reranker bge|qwen] [--instruction filing|default]
+                 [--reranker bge|qwen|qwen4b] [--instruction filing|default]
 Default collection is md_1024, default reranker bge (bge-reranker-v2-m3). --reranker qwen uses
-the instruction-aware Qwen3-Reranker with the chosen instruction (see filinglens/rerank.py);
+the instruction-aware Qwen3-Reranker (0.6B; qwen4b is the 4B model, loaded in bfloat16)
+with the chosen instruction (see filinglens/rerank.py);
 each combination has its own cache file and results file.
 
 For each question: take the top <depth> chunks from dense search (with the
@@ -20,6 +21,9 @@ scope of evaluate.py. A question-by-question comparison shows how many
 questions the reranker moved up or down.
 
 --limit N uses only the first N questions (a quick trial; results are not saved).
+--sample N --seed S scores a random sample of N questions, in random order, skipping those with no
+evidence page in the dense shortlist (no reranker can change those). Scores are cached as they come,
+so a run can be read early (see compare_rerankers.py) and continued later. Results cover the sample only.
 --show K prints the dense and reranked top 5 for the first K questions.
 """
 import argparse
@@ -27,6 +31,8 @@ import collections
 import json
 import statistics
 import time
+
+import torch
 
 from filinglens import config
 from filinglens.embed import load_model
@@ -40,9 +46,11 @@ ap = argparse.ArgumentParser()
 ap.add_argument("collection", nargs="?", default="md_1024")
 ap.add_argument("--depth", type=int, default=50)
 ap.add_argument("--limit", type=int)
+ap.add_argument("--sample", type=int)
+ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--show", type=int, default=0)
 ap.add_argument("--no-filter", action="store_true")
-ap.add_argument("--reranker", choices=("bge", "qwen"), default="bge")
+ap.add_argument("--reranker", choices=("bge", "qwen", "qwen4b"), default="bge")
 ap.add_argument("--instruction", choices=("filing", "default"), default="filing")
 args = ap.parse_args()
 
@@ -51,11 +59,32 @@ SIZES = [n for n in (10, 20, 30, 50, 100) if n <= args.depth]
 scope = "corpus" if args.no_filter else "filtered"
 if args.reranker == "bge":
     model_id, suffix = config.RERANK_MODEL, ""
-else:
+elif args.reranker == "qwen":
     model_id = f"{config.INSTRUCT_RERANK_MODEL} ({args.instruction} instruction)"
     suffix = f"_qwen-{args.instruction}"
+else:
+    model_id = f"{config.INSTRUCT_RERANK_MODEL_4B} ({args.instruction} instruction)"
+    suffix = f"_qwen4b-{args.instruction}"
 cache_path = config.RERANK_DIR / f"{args.collection}_{scope}{suffix}.json"
 questions = config.questions()[: args.limit]
+if args.sample:
+    import random
+
+    from filinglens.retrieve import pages_covered, search_or_everything
+    _client, _embedder = make_client(), load_model()
+    _vectors = _embedder.encode([q["question"] for q in questions], batch_size=16,
+                                normalize_embeddings=True, show_progress_bar=False)
+    informative = []
+    for q, v in zip(questions, _vectors):
+        flt = None if args.no_filter else to_qdrant_filter(parse_question(q["question"]))
+        hits, _ = search_or_everything(_client, args.collection, v, flt, limit=args.depth)
+        gold = {(e["doc_name"], e["evidence_page_num"]) for e in q["evidence"]}
+        if any(pages_covered(h) & gold for h in hits):
+            informative.append(q)
+    random.Random(args.seed).shuffle(informative)
+    questions = informative[: args.sample]
+    print(f"{len(informative)} of {len(config.questions())} questions have an evidence page in the dense "
+          f"top {args.depth}; scoring a random sample of {len(questions)}", flush=True)
 
 cache = {"model": model_id, "depth": args.depth, "questions": {}}
 if cache_path.exists():
@@ -80,7 +109,10 @@ if todo:
         reranker = load_reranker()
         rerank_texts = lambda question, texts: score_pairs(reranker, question, texts)
     else:
-        reranker = InstructReranker()
+        if args.reranker == "qwen4b":
+            reranker = InstructReranker(config.INSTRUCT_RERANK_MODEL_4B, dtype=torch.bfloat16)
+        else:
+            reranker = InstructReranker()
         instruction = FILING_INSTRUCTION if args.instruction == "filing" else DEFAULT_INSTRUCTION
         rerank_texts = lambda question, texts: reranker.score(question, texts, instruction)
     vectors = embedder.encode([q["question"] for q in todo], batch_size=16,
@@ -122,7 +154,9 @@ if todo:
         entry["exhausted"] = len(hits) < args.depth  # the filter leaves fewer chunks than asked for
         cache["questions"][q["financebench_id"]] = entry
         if i % 5 == 0 or i == len(todo):
-            cache_path.write_text(json.dumps(cache))
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cache))
+            tmp.replace(cache_path)  # a reader never sees a half-written file
             done, rate = i, i / (time.time() - started)
             print(f"scored {done}/{len(todo)} questions ({rate * 60:.1f} per minute)", flush=True)
 
@@ -196,7 +230,7 @@ for q in questions[: args.show]:
             hit = "HIT " if pages(c) & gold else "    "
             print(f"   {hit}{c['doc']} p{c['pages']} {c['labels']} rerank {c['rerank']:.2f} | {c['snippet'][:80]}")
 
-if not args.limit:
+if not args.limit and not args.sample:
     out = config.RESULT_DIR / f"{args.collection}_rerank_{scope}{suffix}.json"
     out.write_text(json.dumps({"collection": args.collection, "scope": scope, "model": model_id,
                                "depth": args.depth, "summary": summary, "paired": paired}, indent=2))

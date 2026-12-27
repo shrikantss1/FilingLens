@@ -11,6 +11,7 @@ QDRANT_URL = "http://localhost:6333"
 EMBED_MODEL = "BAAI/bge-m3"
 RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 INSTRUCT_RERANK_MODEL = "Qwen/Qwen3-Reranker-0.6B"
+INSTRUCT_RERANK_MODEL_4B = "Qwen/Qwen3-Reranker-4B"
 RERANK_DIR = ROOT / "artifacts" / "rerank"
 
 

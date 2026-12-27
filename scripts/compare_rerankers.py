@@ -2,7 +2,9 @@
 
 usage (from the repo root): compare_rerankers.py [collection]      default: md_1024
 Reads the caches written by rerank_eval.py for bge, qwen with the filing instruction and
-qwen with the default instruction (filtered scope). For shortlists of the top 20 and 30
+qwen with the default instruction (filtered scope), and for the 4B model if its cache exists.
+If the 4B cache holds only some questions (a sample or a run still in progress), every
+reranker is compared on exactly those questions. For shortlists of the top 20 and 30
 dense chunks, each reranker orders the same chunks, and the script prints MRR and
 Recall@5, then how many questions one reranker ranks higher than another, with a rough
 two-sided sign test (p). The table rows should equal those printed by rerank_eval.py.
@@ -17,9 +19,14 @@ from filinglens.rerank import reorder
 
 collection = sys.argv[1] if len(sys.argv) > 1 else "md_1024"
 NAMES = {"bge": "", "qwen filing": "_qwen-filing", "qwen default": "_qwen-default"}
+if (config.RERANK_DIR / f"{collection}_filtered_qwen4b-filing.json").exists():
+    NAMES["qwen 4B filing"] = "_qwen4b-filing"
 caches = {n: json.loads((config.RERANK_DIR / f"{collection}_filtered{sfx}.json").read_text())["questions"]
           for n, sfx in NAMES.items()}
 questions = config.questions()
+if "qwen 4B filing" in NAMES:
+    questions = [q for q in questions if q["financebench_id"] in caches["qwen 4B filing"]]
+    print(f"{len(questions)} questions scored by the 4B model; all rerankers compared on these")
 
 
 def key(c):
@@ -56,7 +63,10 @@ for n in (20, 30):
     print(f"{'':<14}{'MRR':>7}{'Recall@5':>10}")
     for name, r in results.items():
         print(f"{name:<14}{sum(r['rr']) / len(questions):>7.3f}{sum(r['r5']) / len(questions):>10.3f}")
-    for a, b in (("qwen filing", "bge"), ("qwen default", "bge"), ("qwen filing", "qwen default")):
+    pairs = [("qwen filing", "bge"), ("qwen default", "bge"), ("qwen filing", "qwen default")]
+    if "qwen 4B filing" in NAMES:
+        pairs += [("qwen 4B filing", "qwen filing"), ("qwen 4B filing", "bge")]
+    for a, b in pairs:
         up = sum(x > y for x, y in zip(results[a]["rr"], results[b]["rr"]))
         down = sum(x < y for x, y in zip(results[a]["rr"], results[b]["rr"]))
         print(f"  {a} against {b}: {up} ranked higher, {down} lower, {len(questions) - up - down} the same "
