@@ -369,6 +369,16 @@ Latest 10-K of four other companies (`scripts/html_survey.py`, 8 requests in tot
 - Two bugs were found by running on real filings and fixed: the title of a financial statement spans three bold lines and the last one replaced the others (they are now merged), and Microsoft repeats "PART II" and "Item 8" at the top of every page, which split chunks (the repeats are now removed).
 - Stray spaces inside words ("Cash Flow s") come from the filing itself and are not fixed.
 
+### 3c. Filing registry and watchlist
+
+`filinglens/registry.py` records each filing once, by accession number, with its status, attempts, errors and EDGAR's acceptance time. `scripts/discover_filings.py` found the 10-K and 10-Q filings (and their amendments) of the watched companies. Run twice on five companies since 2026-10-01 it recorded 5 filings the first time and 0 the second.
+
+The watchlist (`config/watchlist.csv`) maps the dataset's 40 companies to EDGAR CIKs: 23 from the dataset's own links, 14 from EDGAR's ticker list and 3 by hand (AMD, Activision Blizzard and Foot Locker), and each was checked against EDGAR's name for it. 38 are active filers. Activision Blizzard (last filing 2023) and Foot Locker (last filing September 2025) no longer file.
+
+How much would the live feed carry? All 38 active companies, filings since 2026-01-01: 151 filings (112 10-Qs, 38 10-Ks, 1 amendment). The busiest day had 5 filings. A typical 10-K is about 200 to 300 chunks here, so one filing is about 30 seconds of embedding on this Mac (an estimate).
+
+The one amendment, AMD's 10-K/A filed 2026-02-04, was linked to its original, filed the same day. It is partial: 91 chunks in Items 7 and 15 only, against 295 chunks in all 21 Items for the original. Replacing the original with it would lose 19 Items, so an amendment must replace the original by Item, as planned for phase 6. (I did not read why it was filed.)
+
 **Caution.** Five companies were tried, all large filers with inline XBRL. Smaller filers and filings from before about 2009 (plain text) were not tried. The heading rules are text patterns and may need adjusting for other filing agents.
 
 ## Limits of these results
