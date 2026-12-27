@@ -14,13 +14,17 @@ def in_docs_filter(docs):
         key="doc_name", match=models.MatchAny(any=sorted(docs)))])
 
 
-def search(client, collection, vector, query_filter=None, limit=20, exact=True, with_payload=True):
-    """The `limit` chunks closest to `vector`, best first. Exact search unless exact=False."""
+def search(client, collection, vector, query_filter=None, limit=20, exact=True, with_payload=True,
+           search_params=None):
+    """The `limit` chunks closest to `vector`, best first. Exact search unless exact=False.
+
+    search_params (a qdrant SearchParams) overrides `exact`, to set hnsw_ef or quantization re-scoring.
+    """
     if hasattr(vector, "tolist"):
         vector = vector.tolist()
     return client.query_points(
         collection, query=vector, query_filter=query_filter, limit=limit,
-        with_payload=with_payload, search_params=models.SearchParams(exact=exact),
+        with_payload=with_payload, search_params=search_params or models.SearchParams(exact=exact),
     ).points
 
 

@@ -41,6 +41,25 @@ def ensure_hybrid_collection(client, name, dense_size):
         client.create_payload_index(name, field, field_schema=kind)
 
 
+QUANTIZATION_KINDS = ("none", "scalar", "binary", "product16", "product32")
+
+
+def quantization_config(kind):
+    """The Qdrant setting for a kind of vector compression (see scripts/hnsw_build.py), or None."""
+    if kind not in QUANTIZATION_KINDS:
+        raise ValueError(f"quantization must be one of {QUANTIZATION_KINDS}, got {kind!r}")
+    return {
+        "none": None,
+        "scalar": models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
+            type=models.ScalarType.INT8, quantile=0.99, always_ram=True)),
+        "binary": models.BinaryQuantization(binary=models.BinaryQuantizationConfig(always_ram=True)),
+        "product16": models.ProductQuantization(product=models.ProductQuantizationConfig(
+            compression=models.CompressionRatio.X16, always_ram=True)),
+        "product32": models.ProductQuantization(product=models.ProductQuantizationConfig(
+            compression=models.CompressionRatio.X32, always_ram=True)),
+    }[kind]
+
+
 LIVE_INDEXED_FIELDS = INDEXED_FIELDS + [
     ("accession", "keyword"), ("form_base", "keyword"), ("period_end", "keyword"),
     ("item", "keyword"), ("filing_date", "keyword"), ("is_current", "bool"), ("fiscal_period", "keyword"),
