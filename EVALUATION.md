@@ -232,6 +232,58 @@ Could keyword search at least add useful candidates for a reranker? Share of que
 
 **Caution.** This is one untuned setup: equal-weight fusion, no stemming and no cleaning of the question text. A different weighting, or keywords taken only from the core of the question, could change the result. That was not tested.
 
+### 2e. Instruction-aware reranker (Qwen3-Reranker-0.6B)
+
+`Qwen/Qwen3-Reranker-0.6B` is a small language model that is asked, for a question and a passage, whether the passage meets the requirement stated in an instruction. The score is the probability that it answers "yes". Because it takes an instruction, it can be told what kind of passage to look for. Two instructions were fixed before any results were seen:
+
+- *default*: "Given a web search query, retrieve relevant passages that answer the query"
+- *filing*: "Given a question about a company's SEC filing, find the passage that contains the figures or facts needed to answer it, such as the relevant financial statement lines"
+
+Same pipeline as 2c: metadata filter, dense search for the top N chunks, rerank, keep the first 20. `md_1024`, with the filter, all 150 questions. The top 30 candidates were scored once and cached; smaller shortlists are simulated by cutting the list. A 20-question trial (`scripts/try_instruct_reranker.py`) came first; it also confirmed that the model gives the expected scores on its model card's example.
+
+| Setup | MRR | Recall@1 | Recall@5 | Recall@10 | Recall@20 | Precision@1 | No hit in top 20 |
+|---|---|---|---|---|---|---|---|
+| Dense only | 0.312 | 0.197 | 0.393 | 0.578 | 0.724 | 0.207 | 36 |
+| bge reranker, top 20 | 0.378 | 0.240 | 0.493 | 0.602 | 0.724 | 0.260 | 36 |
+| bge reranker, top 30 | 0.387 | 0.243 | 0.490 | 0.597 | 0.738 | 0.273 | 34 |
+| Qwen, default instruction, top 10 | 0.405 | 0.267 | 0.492 | 0.578 | 0.578 | 0.300 | 58 |
+| Qwen, default instruction, top 20 | 0.427 | 0.257 | 0.559 | 0.674 | 0.724 | 0.293 | 36 |
+| Qwen, default instruction, top 30 | 0.446 | 0.260 | 0.582 | 0.712 | 0.774 | 0.300 | 29 |
+| Qwen, filing instruction, top 10 | 0.452 | 0.322 | 0.521 | 0.578 | 0.578 | 0.367 | 58 |
+| Qwen, filing instruction, top 20 | 0.463 | 0.296 | 0.584 | 0.694 | 0.724 | 0.333 | 36 |
+| Qwen, filing instruction, top 30 | 0.492 | 0.299 | 0.631 | 0.738 | 0.784 | 0.347 | 28 |
+
+The top-10 rows return only 10 chunks, so their Recall@20 and no-hit counts are not comparable.
+
+Question by question, on identical shortlists (`scripts/compare_rerankers.py`; the MRR and Recall@5 it prints equal the rows above):
+
+| Shortlist | Comparison | Ranked higher | Lower | Same | Sign test p |
+|---|---|---|---|---|---|
+| Top 20 | Qwen filing against bge | 57 | 27 | 66 | 0.0014 |
+| Top 20 | Qwen default against bge | 50 | 31 | 69 | 0.045 |
+| Top 20 | Qwen filing against Qwen default | 46 | 25 | 79 | 0.017 |
+| Top 30 | Qwen filing against bge | 65 | 28 | 57 | 0.0002 |
+| Top 30 | Qwen default against bge | 60 | 29 | 61 | 0.0013 |
+| Top 30 | Qwen filing against Qwen default | 47 | 29 | 74 | 0.051 |
+
+MRR by question type:
+
+| Question type | Dense only | bge top 20 | Qwen default top 20 | Qwen default top 30 | Qwen filing top 20 | Qwen filing top 30 |
+|---|---|---|---|---|---|---|
+| domain-relevant | 0.182 | 0.235 | 0.255 | 0.278 | 0.295 | 0.324 |
+| metrics-generated | 0.392 | 0.425 | 0.560 | 0.593 | 0.582 | 0.630 |
+| novel-generated | 0.363 | 0.475 | 0.466 | 0.466 | 0.512 | 0.523 |
+
+**Findings**
+
+- The Qwen reranker beats the bge reranker. With a shortlist of 30, MRR is 0.446 (default instruction) and 0.492 (filing instruction), against 0.387, and Recall@5 is 0.582 and 0.631, against 0.490. The gain appears in all three question types, and is largest for metrics-generated questions (MRR 0.392 to 0.630).
+- Most of the gain comes from the model, not the instruction. The default instruction already beats bge (p of about 0.001 at a shortlist of 30, about 0.045 at 20). The filing instruction adds a further 0.036 to 0.046 MRR, which is suggestive but borderline (p of 0.017 at 20 and 0.051 at 30).
+- Reranking a shortlist of 30 brings pages from ranks 21 to 30 into the top 20: Recall@20 is 0.784 (filing instruction), above dense search's 0.724, and the no-hit count falls from 36 to 28.
+- Cost, measured: a median of 6.2 seconds per question for 30 chunks (max 8.5) with the filing instruction, and 6.1 seconds (max 8.4) with the default. That is about 1.7 times slower per chunk than the bge reranker (5.9 seconds for 50 chunks).
+- Against the best possible, the Qwen reranker reaches about 80% at a shortlist of 30 (Recall@5 of 0.631 against 0.791), where the bge reranker reached less than half (0.490 against 0.791). Recall@5 is still below the 0.8 target. A shortlist of 30 caps it at 0.791, and 50 caps it at 0.869.
+
+**Caution.** One collection, one scope and only the 0.6B model were tested. The instructions were not tuned, but the shortlist sizes were looked at on the same 150 questions, and several comparisons were run, so the p-values are a rough guide. The instruction comparison in particular is borderline. Whether the gain holds on the other chunkings, without the filter, and for a shortlist of 50, has not been tested.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -242,7 +294,7 @@ Could keyword search at least add useful candidates for a reranker? Share of que
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, other reranker models, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, larger instruction-aware rerankers (4B, 8B) and other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 50, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
 
 ## Reproducing
 
@@ -256,6 +308,9 @@ uv run python scripts/evaluate.py baseline                            # writes a
 uv run python scripts/analyze_misses.py                               # why questions missed
 uv run python scripts/rerank_eval.py md_1024 --depth 100              # reranker, writes artifacts/rerank/ and a results file
 uv run python scripts/recall_ceiling.py md_1024                       # best possible against achieved Recall@5
+uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction filing --depth 30    # Qwen reranker
+uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction default --depth 30
+uv run python scripts/compare_rerankers.py md_1024                    # the rerankers compared question by question
 uv run python scripts/add_sparse.py md_1024 hy_md_1024                 # add keyword vectors to a copy
 uv run python scripts/evaluate_hybrid.py                              # dense, keyword and hybrid compared
 uv run python scripts/candidate_pool.py                               # how often a candidate pool holds the evidence

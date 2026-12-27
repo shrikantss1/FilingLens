@@ -15,7 +15,7 @@ Example: "What was 3M's capital expenditure in FY2018?"
 
 ## Status
 
-Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the first reranker test are done.
+Phase 1 (baseline) is done. Phase 2 (retrieval quality) is in progress: the metadata filter, the table format and chunk size tests and the reranker tests are done.
 
 Scores on all 150 questions, exact search, top 20 results. Full tables, question types and caveats are in [EVALUATION.md](EVALUATION.md).
 
@@ -26,6 +26,7 @@ Scores on all 150 questions, exact search, top 20 results. Full tables, question
 | Markdown tables, 512 tokens, with filter (`md_512`) | 0.310 | 0.532 | 0.671 |
 | Markdown tables, 1024 tokens, with filter (`md_1024`) | 0.312 | 0.578 | 0.724 |
 | `md_1024` with filter, then reranker over the top 20 | 0.378 | 0.602 | 0.724 |
+| `md_1024` with filter, then Qwen3-Reranker-0.6B over the top 30 (filing instruction) | 0.492 | 0.738 | 0.784 |
 | Baseline chunks, searching only the evidence filing (upper bound for filtering) | 0.355 | 0.564 | 0.723 |
 
 What this shows so far:
@@ -33,7 +34,7 @@ What this shows so far:
 - The metadata filter helps the most. Its rules were written after reading these 150 questions, so the filtered scores may be optimistic.
 - Markdown tables at 1024 tokens improve recall at depth (Recall@10 and @20) but not ranking (MRR, Recall@1). Part of that gain may come from retrieving more text per result.
 - Hybrid search (dense plus BM25 keyword vectors) did not help: MRR 0.293 against 0.312 for dense alone, with the filter.
-- A cross-encoder reranker over the top 20 to 30 results raises MRR from 0.312 to about 0.38 on `md_1024` with the filter. It improves ranking, not recall: pages missing from the dense top 20 stay missing. Reranking more than about 30 chunks does not help (top 100: MRR 0.369) and takes 11 seconds per question on this Mac. The reranker uses less than half of what a perfect one could reach, so it is the limit now.
+- A cross-encoder reranker over the top 20 to 30 results raises MRR from 0.312 to about 0.38 on `md_1024` with the filter. It improves ranking, not recall: pages missing from the dense top 20 stay missing. Reranking more than about 30 chunks does not help (top 100: MRR 0.369) and takes 11 seconds per question on this Mac. That reranker uses less than half of what a perfect one could reach. An instruction-aware reranker (Qwen3-Reranker-0.6B) does much better: over the top 30, MRR 0.492 and Recall@5 0.631, at about 6 seconds per question here. It still misses the 0.8 Recall@5 target.
 
 Not loaded: 276 of the 360 filings, including all of Apple, eBay, FedEx, Intel, McDonalds, Oracle, PG&E and Salesforce. Loading the full corpus is a separate planned step, scored on its own.
 
