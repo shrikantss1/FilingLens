@@ -329,6 +329,48 @@ At a shortlist of 30, 29 of these 40 questions rank the evidence higher than den
 
 **Caution.** 44 questions is small. Only the filing instruction, one collection and one scope were tested, and the 4B model was not run on all 150 questions. The sample is random, but the comparison was read while the run was in progress, so the 40-question stopping point was chosen in advance and not by the results.
 
+## Phase 3: SEC EDGAR (in progress)
+
+Not scored against the question set: HTML filings have no page numbers, so the page labels cannot be used. These are checks that the pipeline reads EDGAR filings correctly.
+
+### 3a. Access check (3M 2018 10-K)
+
+`scripts/edgar_check.py` found 3M (CIK 66740), listed its 10-K filings and matched the dataset's PDF to EDGAR by the accession number in its link (0001558370-19-000470). The 10 MB HTML holds the same capital spending figure as the question set's evidence, "Purchases of property, plant and equipment (PP&E) $ (1,577)", and all 21 Item headings. It took 3 requests (1.6 seconds), and a rerun made none. Only 40 of the 360 dataset links contain an accession number, so filings we already hold are matched to EDGAR by company, form type and period instead.
+
+### 3b. HTML parser (`filinglens/html_parse.py`)
+
+Docling reads EDGAR HTML quickly (4 seconds for the 10 MB 3M file, against 77 seconds for its PDF), and keeps the tables, but EDGAR marks headings with styling and not heading tags, so on its own it finds no sections. The parser makes four repairs before and after Docling: bold, short, standalone lines become headings; PART and Item lines become headings even without bold; PART and Item lines that only repeat the current section (running page headers) are removed; and the `$`, `%` and `)` cells and empty columns of tables are merged or dropped.
+
+3M 2018 10-K, HTML against the PDF of the same filing (Markdown tables, 1024-token chunks):
+
+| | HTML | PDF |
+|---|---|---|
+| Chunks | 274 | 344 |
+| Median tokens per chunk | 522 | 395 |
+| Chunks with a heading | 274 | 343 |
+| Item headings found | 21 of 21 | 21 of 21 |
+| Cash flow statement | 4 columns (label and three years), title kept | the same |
+
+Chunks holding the capital spending row: 3. In a content check (not page labels), the first chunk holding "(1,577)" next to "Purchases of property" ranked 1st for the capital spending question, and the first chunk holding "8,738" next to the property, plant and equipment line ranked 5th for the net PP&E question.
+
+Latest 10-K of four other companies (`scripts/html_survey.py`, 8 requests in total):
+
+| Company | Size | Parse time | Tables | Headings | Items found | Chunks with an Item |
+|---|---|---|---|---|---|---|
+| Apple | 1.7 MB | 1 s | 68 | 146 | 21 of 21 | 178 of 196 |
+| Microsoft | 8.6 MB | 4 s | 88 | 178 | 21 of 21 | 196 of 203 |
+| JPMorgan | 12.9 MB | 6 s | 679 | 536 | 18 of 21 | 106 of 755 |
+| Walmart | 2.3 MB | 1 s | 109 | 122 | 0 of 21 | 0 of 208 |
+
+**Findings**
+
+- Apple, Microsoft and 3M parse well. Statement tables come out with a label column and the years, and every chunk has a section heading.
+- JPMorgan organises its 10-K by topic, not by Item, so only 106 of 755 chunks fall under an Item. Walmart's body has no "Item N" headings at all: "Item N" appears only in its table of contents and in cross-references, so no Item is found. Both still get section headings from bold text, so their chunks are usable; they just have no Item to filter on. Matching standard Item titles ("Risk Factors", "Legal Proceedings") against the headings in order could fix Walmart. That is not built.
+- Two bugs were found by running on real filings and fixed: the title of a financial statement spans three bold lines and the last one replaced the others (they are now merged), and Microsoft repeats "PART II" and "Item 8" at the top of every page, which split chunks (the repeats are now removed).
+- Stray spaces inside words ("Cash Flow s") come from the filing itself and are not fixed.
+
+**Caution.** Five companies were tried, all large filers with inline XBRL. Smaller filers and filings from before about 2009 (plain text) were not tried. The heading rules are text patterns and may need adjusting for other filing agents.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.

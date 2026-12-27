@@ -75,7 +75,7 @@ Build everything on Qdrant first, benchmark it, then repeat on Milvus and compar
 |---|---|---|
 | 1. Baseline | Parse the 84 evaluation documents, chunk, embed, store in Qdrant | First Recall@k, Precision@k and MRR numbers |
 | 2. Retrieval quality | Table-aware chunking, hybrid search, metadata filters, reranker | Each change is compared against the baseline |
-| 3. SEC EDGAR: more volume and the live feed | Historical backfill and a watcher for new filings | Millions of chunks indexed, and new filings are detected and ingested |
+| 3. SEC EDGAR: the live feed | EDGAR client, HTML parser, filing registry and a watcher for new filings (no large backfill) | New filings are detected, parsed and ingested |
 | 4. Qdrant tuning | HNSW sweep, quantization, collection alias swap | Recall vs. latency, memory and build time plots, and the recall lost to quantization |
 | 5. Qdrant on Kubernetes | Helm deployment, sharding, load test | Throughput limit is known |
 | 6. Frequent updates | Kafka workers, amendments, freshness tracking | New filings become searchable within a target time |
@@ -121,14 +121,13 @@ Answer generation with citations can be added after phase 2. A query planner for
 
 ### Phase 3: SEC EDGAR
 
-- **Backfill:** 10-K and 10-Q filings for S&P 500 companies, up to 10 years (roughly 20,000 filings).
-- **HTML parser:** EDGAR filings are mostly HTML. The parser must produce the same chunk format as the PDF one.
-- **Live feed:** poll the latest-filings feed, and use the daily index files to catch anything missed.
-- **Deduplication:** record each accession number, and match filings already held as PDFs.
-- **Re-evaluate:** run the same questions again and record how scores change with more distractors.
-- **Access rules:** at most 10 requests per second, with a contact in the `User-Agent` header. Keep the contact in an untracked `.env` file.
-- **Citations:** HTML filings lack reliable page numbers, so cite filing and section.
-- **Compute:** measure embedding throughput on a 100,000-chunk sample before deciding whether to rent a GPU.
+A large historical backfill was dropped: it takes too long on one Mac (days for the full S&P 500). Phase 3 covers new filings only.
+
+- **3a, done:** an EDGAR client (`filinglens/edgar.py`) that follows the access rules: at most 10 requests per second (it uses 5), a contact in the `User-Agent` header read from the untracked `.env` file, and a local cache. `scripts/edgar_check.py` matched a dataset filing to EDGAR by accession number and confirmed the HTML holds the same figures.
+- **3b, done:** an HTML parser (`filinglens/html_parse.py`) that turns EDGAR's bold-text headings into real headings (PART, Item, notes, statement titles), removes running page headers, merges `$` and `%` cells and drops empty table columns. Each chunk gets its Item. HTML has no pages, so citations use the filing and section. See `EVALUATION.md` for how well it works on five companies.
+- **3c, next:** a filing registry that records each accession number and skips filings already held (match filings we already have as PDFs by company, form type and period, because most dataset links carry no accession number).
+- **3e:** poll the latest-filings feed and the daily index files, and ingest new filings. The queue and workers come in phase 6.
+- **Compute:** a typical filing is about 300 chunks, so about 30 seconds of embedding on this Mac (an estimate). Earnings season sends thousands of filings in a day, which is what phase 6 is for.
 
 ### Phase 4: Qdrant tuning
 
