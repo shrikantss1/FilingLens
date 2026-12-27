@@ -11,3 +11,9 @@ def test_reorder_keeps_original_order_for_ties():
 
 def test_reorder_empty():
     assert reorder([]) == []
+
+
+def test_format_pair_matches_the_models_expected_layout():
+    from filinglens.rerank import format_pair
+
+    assert format_pair("find it", "what?", "text") == "<Instruct>: find it\n<Query>: what?\n<Document>: text"
