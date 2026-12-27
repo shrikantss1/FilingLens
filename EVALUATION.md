@@ -284,6 +284,47 @@ MRR by question type:
 
 **Caution.** One collection, one scope and only the 0.6B model were tested. The instructions were not tuned, but the shortlist sizes were looked at on the same 150 questions, and several comparisons were run, so the p-values are a rough guide. The instruction comparison in particular is borderline. Whether the gain holds on the other chunkings, without the filter, and for a shortlist of 50, has not been tested.
 
+### 2f. Larger instruction-aware reranker (Qwen3-Reranker-4B): a 44-question check
+
+`Qwen/Qwen3-Reranker-4B` is about 7 times larger than the 0.6B model of 2e (7.5 GB in half precision; it was loaded in bfloat16 on this Mac, 24 GB of memory). Scoring all 150 questions would take about 80 minutes, so this is a shorter check, with the filing instruction only: a random sample (seed 0) of 40 of the 123 questions that have an evidence page in the dense top 30, in random order, plus 4 questions from an earlier 5-question trial. The 27 questions with no evidence page in the shortlist are left out, because no reranker can change them. Everything else is as in 2e: `md_1024`, with the filter, shortlists of 20 and 30. All four rerankers are compared on these same 44 questions (`scripts/compare_rerankers.py`).
+
+These numbers are not comparable with the full-set tables above, because the sample leaves out the questions no reranker can help.
+
+| Reranker | MRR, shortlist 20 | Recall@5, shortlist 20 | MRR, shortlist 30 | Recall@5, shortlist 30 |
+|---|---|---|---|---|
+| bge | 0.458 | 0.591 | 0.468 | 0.591 |
+| Qwen 0.6B, default instruction | 0.507 | 0.667 | 0.515 | 0.667 |
+| Qwen 0.6B, filing instruction | 0.535 | 0.652 | 0.564 | 0.720 |
+| Qwen 4B, filing instruction | **0.668** | **0.731** | **0.670** | **0.731** |
+
+Question by question, on the same 44 questions:
+
+| Shortlist | Comparison | Ranked higher | Lower | Same | Sign test p |
+|---|---|---|---|---|---|
+| Top 20 | Qwen 4B against bge | 23 | 5 | 16 | 0.0009 |
+| Top 20 | Qwen 4B against Qwen 0.6B (filing) | 18 | 6 | 20 | 0.023 |
+| Top 30 | Qwen 4B against bge | 25 | 5 | 14 | 0.0003 |
+| Top 30 | Qwen 4B against Qwen 0.6B (filing) | 18 | 8 | 18 | 0.076 |
+
+The 4B model on its 40 sampled questions alone, against dense order:
+
+| Setup | MRR | Recall@1 | Recall@5 | Recall@10 | Recall@20 | No hit in top 20 |
+|---|---|---|---|---|---|---|
+| Dense only | 0.360 | 0.212 | 0.463 | 0.692 | 0.867 | 3 |
+| Rerank the top 20 | 0.685 | 0.496 | 0.754 | 0.829 | 0.867 | 3 |
+| Rerank the top 30 | 0.687 | 0.483 | 0.754 | 0.892 | 0.967 | 0 |
+
+At a shortlist of 30, 29 of these 40 questions rank the evidence higher than dense order does, 3 lower and 8 the same.
+
+**Findings**
+
+- The 4B model ranks the evidence higher than the 0.6B model: MRR 0.670 against 0.564 at a shortlist of 30, and 0.668 against 0.535 at 20. Question by question it is higher for 18 and lower for 8 at 30 (p of 0.076) and higher for 18 and lower for 6 at 20 (p of 0.023), so the difference is suggestive but not clear-cut on 44 questions. Against bge it is clearly better (p of 0.0003).
+- The gain is in ranking, not recall. At a shortlist of 30, Recall@5 is 0.731 for the 4B model and 0.720 for the 0.6B model. For the answering step, where Recall@5 matters more than MRR, the 4B model adds little.
+- Cost, measured on this Mac: a median of 41.1 seconds per question for 30 chunks (max 51.6), against 6.2 seconds for the 0.6B model, about 6.6 times slower. A 5-question trial took 29.4 seconds per question. Memory pressure (swap nearly full) probably contributed to the longer time, which was not tested.
+- With this cost and little Recall@5 gain, the 0.6B model with the filing instruction remains the practical choice here. The 4B model could be worth it on faster hardware.
+
+**Caution.** 44 questions is small. Only the filing instruction, one collection and one scope were tested, and the 4B model was not run on all 150 questions. The sample is random, but the comparison was read while the run was in progress, so the 40-question stopping point was chosen in advance and not by the results.
+
 ## Limits of these results
 
 - 150 questions is a small set. Differences of a few points are within noise, and no significance tests were run.
@@ -294,7 +335,7 @@ MRR by question type:
 
 ## Not yet measured
 
-Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, larger instruction-aware rerankers (4B, 8B) and other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 50, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
+Weighted or tuned hybrid search, the reranker on `baseline`, `md_512` and without the filter, the 4B instruction-aware reranker on all 150 questions and with the default instruction, an 8B one, other reranker models, the Qwen reranker on the other chunkings, without the filter and with a shortlist of 50, cleaning of question wording, further table-aware chunking (titles, units in each row, dot leaders), content-based scoring, HNSW tuning, quantization, deployment and update tests, and the Milvus comparison.
 
 ## Reproducing
 
@@ -310,6 +351,7 @@ uv run python scripts/rerank_eval.py md_1024 --depth 100              # reranker
 uv run python scripts/recall_ceiling.py md_1024                       # best possible against achieved Recall@5
 uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction filing --depth 30    # Qwen reranker
 uv run python scripts/rerank_eval.py md_1024 --reranker qwen --instruction default --depth 30
+uv run python scripts/rerank_eval.py md_1024 --reranker qwen4b --instruction filing --depth 30 --sample 40 --seed 0   # 4B check
 uv run python scripts/compare_rerankers.py md_1024                    # the rerankers compared question by question
 uv run python scripts/add_sparse.py md_1024 hy_md_1024                 # add keyword vectors to a copy
 uv run python scripts/evaluate_hybrid.py                              # dense, keyword and hybrid compared
