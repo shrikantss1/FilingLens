@@ -126,7 +126,7 @@ By question type, with the filter:
 
 ### 2c. Reranker
 
-A cross-encoder (`BAAI/bge-reranker-v2-m3`) reads each question together with a candidate chunk and scores how well the chunk answers it. The pipeline is: metadata filter, dense search for the top N chunks, rerank those N by the reranker's score, keep the first 20 for scoring. Run on `md_1024` with the filter, all 150 questions. The scores for the top 50 candidates were computed once and cached; smaller shortlists are simulated by cutting the list. As a check, the dense-only row reproduces the filtered `md_1024` numbers in 2b exactly.
+A cross-encoder (`BAAI/bge-reranker-v2-m3`) reads each question together with a candidate chunk and scores how well the chunk answers it. The pipeline is: metadata filter, dense search for the top N chunks, rerank those N by the reranker's score, keep the first 20 for scoring. Run on `md_1024` with the filter, all 150 questions. The scores for the top 100 candidates were computed once and cached; smaller shortlists are simulated by cutting the list. As a check, the dense-only row reproduces the filtered `md_1024` numbers in 2b exactly.
 
 | Setup | MRR | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Recall@20 | Precision@1 | No hit in top 20 |
 |---|---|---|---|---|---|---|---|---|
@@ -135,6 +135,7 @@ A cross-encoder (`BAAI/bge-reranker-v2-m3`) reads each question together with a 
 | Rerank the top 20 | 0.378 | 0.240 | 0.387 | 0.493 | 0.602 | 0.724 | 0.260 | 36 |
 | Rerank the top 30 | 0.387 | 0.243 | 0.387 | 0.490 | 0.597 | 0.738 | 0.273 | 34 |
 | Rerank the top 50 | 0.380 | 0.240 | 0.380 | 0.482 | 0.616 | 0.707 | 0.267 | 37 |
+| Rerank the top 100 | 0.369 | 0.237 | 0.373 | 0.470 | 0.616 | 0.698 | 0.260 | 39 |
 
 The top-10 row returns only 10 chunks, so its Recall@20 and no-hit count are not comparable with the others.
 
@@ -146,22 +147,34 @@ Question by question, against dense only:
 | Top 20 | 59 | 29 | 62 |
 | Top 30 | 62 | 32 | 56 |
 | Top 50 | 63 | 38 | 49 |
+| Top 100 | 61 | 42 | 47 |
 
-By question type, MRR from dense only to reranking the top 20 / top 50:
+By question type, MRR from dense only to reranking the top 20, 50 and 100:
 
-| Question type | Dense only | Rerank top 20 | Rerank top 50 |
+| Question type | Dense only | Rerank top 20 | Rerank top 50 | Rerank top 100 |
+|---|---|---|---|---|
+| domain-relevant | 0.182 | 0.235 | 0.223 | 0.207 |
+| metrics-generated | 0.392 | 0.425 | 0.443 | 0.433 |
+| novel-generated | 0.363 | 0.475 | 0.473 | 0.466 |
+
+How much of the shortlist the reranker uses: Recall@5 reached by the reranker, against the best a perfect reranker could reach from the same shortlist (`scripts/recall_ceiling.py`):
+
+| Shortlist | Best possible Recall@5 | Achieved Recall@5 | Questions with an evidence page in the shortlist |
 |---|---|---|---|
-| domain-relevant | 0.182 | 0.235 | 0.223 |
-| metrics-generated | 0.392 | 0.425 | 0.443 |
-| novel-generated | 0.363 | 0.475 | 0.473 |
+| Top 10 | 0.578 | 0.497 | 0.613 |
+| Top 20 | 0.724 | 0.493 | 0.760 |
+| Top 30 | 0.791 | 0.490 | 0.820 |
+| Top 50 | 0.869 | 0.482 | 0.900 |
+| Top 100 | 0.958 | 0.470 | 0.967 |
 
 **Findings**
 
 - Reranking the top 20 to 30 raises MRR from 0.312 to 0.378 to 0.387, Recall@1 from 0.197 to about 0.24, and Recall@5 from 0.393 to about 0.49. That is above the roughly 0.04 noise level, and it is higher than the dense-only "right filing known" figure for `md_1024` (MRR 0.367).
 - The gain is consistent. At a shortlist of 20, 59 questions rank the evidence higher and 29 lower (62 unchanged). A rough two-sided sign test on those counts gives p of about 0.002, and the gain appears in all three question types. At a shortlist of 10 the comparison is not significant (48 against 39, p of about 0.4).
 - Reranking cannot add chunks. Recall@20 and the no-hit count are unchanged at a shortlist of 20 (0.724 and 36). With a shortlist of 50, Recall@20 falls slightly to 0.707, because a right page can be pushed below rank 20. Recall@10 rises a little, from 0.578 to 0.602 to 0.616.
-- The pages that never reach the dense top 20 remain missed. Reranking a larger shortlist recovers only a few of them.
-- Cost: scoring 50 chunks took a median of 5.9 seconds per question on this Mac (max 8.2). A shortlist of 20 should take about 2.4 seconds, estimated by proportion and not measured.
+- A larger shortlist does not help. At 100 the pool holds an evidence page for 145 of 150 questions (0.967), and a perfect reranker could reach a Recall@5 of 0.958. The actual reranker gets worse as the shortlist grows: MRR 0.369, Recall@5 0.470, Recall@20 0.698, and 39 questions with no hit, against 0.378, 0.493, 0.724 and 36 at a shortlist of 20. Against dense only, 61 questions rank higher and 42 lower, a weaker result than at 20 (59 against 29).
+- The reranker, not the depth of retrieval, is the limit. At every shortlist size it reaches less than half of what a perfect reranker could. More candidates mean more wrong chunks above the right page.
+- Cost, measured on this Mac: scoring 50 chunks took a median of 5.9 seconds per question (max 8.2), and 100 chunks took 11.0 seconds (max 14.6). A shortlist of 20 should take about 2.4 seconds, estimated by proportion and not measured. A shortlist of 20 to 30 gives the best results, so there is no reason to rerank more.
 
 **Caution.** One collection, one scope and one model were tested. The shortlist size was chosen by looking at the same 150 questions, so the best size is slightly optimistic. Whether the gain holds on the other chunkings, without the filter, or with a different reranker has not been tested.
 
@@ -241,7 +254,8 @@ uv run python scripts/load_all.py --collection md_512  --table-format markdown -
 uv run python scripts/load_all.py --collection md_1024 --table-format markdown --max-tokens 1024
 uv run python scripts/evaluate.py baseline                            # writes artifacts/results/<collection>.json
 uv run python scripts/analyze_misses.py                               # why questions missed
-uv run python scripts/rerank_eval.py md_1024                          # reranker, writes artifacts/rerank/ and a results file
+uv run python scripts/rerank_eval.py md_1024 --depth 100              # reranker, writes artifacts/rerank/ and a results file
+uv run python scripts/recall_ceiling.py md_1024                       # best possible against achieved Recall@5
 uv run python scripts/add_sparse.py md_1024 hy_md_1024                 # add keyword vectors to a copy
 uv run python scripts/evaluate_hybrid.py                              # dense, keyword and hybrid compared
 uv run python scripts/candidate_pool.py                               # how often a candidate pool holds the evidence
