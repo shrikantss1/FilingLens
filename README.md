@@ -72,7 +72,9 @@ flowchart TB
         QF[Metadata filter<br/>company, year, form type<br/>from the question text]
         DS[Dense search<br/>top 30 to 50]
         RR[Rerank<br/>Qwen3-Reranker-0.6B]
-        OUT[Top chunks with<br/>document and page citations]
+        CTX[Build context<br/>numbered chunks with<br/>company, form, year, page]
+        LLM[OpenAI chat model<br/>answers only from the context]
+        OUT[Answer with citations<br/>chunk numbers and a source list]
     end
 
     FB --> PARSE
@@ -85,14 +87,14 @@ flowchart TB
     EMB --> MD
     EMB --> LV
 
-    Q --> QF --> DS --> RR --> OUT
+    Q --> QF --> DS --> RR --> CTX --> LLM --> OUT
     MD --> DS
     LV --> DS
 ```
 
 What is built and what is not:
 
-- The query path is built and scored on the 150 questions (`scripts/evaluate.py`). It returns ranked chunks with citations. Answer generation is not built.
+- Retrieval (filter, dense search, rerank) is scored on the 150 questions (`scripts/evaluate.py`). Generation (`scripts/rag.py`, `filinglens/rag.py`) sends the top chunks to an OpenAI model and prints the answer with its sources. It needs `OPENAI_API_KEY` in `.env`. The generated answers have not been scored against the reference answers.
 - The dataset collection `md_1024` is loaded from the PDFs by the phase 1 and 2 scripts, not through Kafka. Kafka and the workers feed `live`.
 - A worker commits a Kafka message only after the filing is done. A crash makes the message come again, and processing it twice is harmless because chunk IDs come from the content.
 - Searching `md_1024` and `live` in one question (cross-collection search) is not built, so the query path reads one collection at a time.
